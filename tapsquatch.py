@@ -215,6 +215,15 @@ class Output:
         self.wheel_queue = []   # +1 / -1 ticks, sent one at a time
         self.next_wheel = 0.0
         self.mouse_rem = [0.0, 0.0]
+        self.later = []         # (time, name): releases for quick taps
+
+    def tap(self, name, now, length=0.05):
+        """Press and let go a moment later (long enough for the game to see it)."""
+        if name in ("NONE", "WHEEL_UP", "WHEEL_DOWN"):
+            self.press(name)
+            return
+        self.press(name)
+        self.later.append((now + length, name))
 
     def press(self, name):
         if name == "NONE":
@@ -254,6 +263,11 @@ class Output:
             send_mouse_move(dx, dy)
 
     def tick(self, now):
+        if self.later:
+            due = [x for x in self.later if x[0] <= now]
+            self.later = [x for x in self.later if x[0] > now]
+            for _, name in due:
+                self.release(name)
         # One wheel notch every ~15 ms so the game counts each one.
         if self.wheel_queue and now >= self.next_wheel:
             send_wheel(self.wheel_queue.pop(0))
@@ -264,6 +278,7 @@ class Output:
             self._raw(name, False)
         self.held.clear()
         self.wheel_queue.clear()
+        self.later.clear()
 
 
 # --------------------------------------------------------------------------
@@ -337,12 +352,21 @@ def as_list(value):
 
 def validate_profile(p, path):
     problems = []
+
+    def check(where, m):
+        for k in as_list(m.get("key")) + as_list(m.get("default_key")):
+            if k not in OUTPUT_NAMES:
+                problems.append(f"{where}: unknown key '{k}'")
     for btn, m in p.get("buttons", {}).items():
         if btn not in BUTTON_NAMES:
             problems.append(f"unknown button '{btn}'")
-        for k in as_list(m.get("key")) + as_list(m.get("default_key")):
-            if k not in OUTPUT_NAMES:
-                problems.append(f"{btn}: unknown key '{k}'")
+        check(btn, m)
+        for b2, m2 in (m.get("layer") or {}).get("buttons", {}).items():
+            if b2 not in BUTTON_NAMES:
+                problems.append(f"{btn} layer: unknown button '{b2}'")
+            check(f"{btn} + {b2}", m2)
+    for b2, m2 in (p.get("menu_mode") or {}).get("buttons", {}).items():
+        check(f"menu {b2}", m2 if isinstance(m2, dict) else {"key": m2})
     ls = p.get("left_stick", {})
     if ls.get("mode") == "keys":
         for d in ("up", "down", "left", "right"):
@@ -422,12 +446,54 @@ def radial(x, y, deadzone):
     return x / mag, y / mag, scaled
 
 
+MENU_DEFAULT = {
+    "cross": {"action": "Select", "key": "MOUSE_LEFT"},
+    "circle": {"action": "Back", "key": "ESCAPE"},
+    "triangle": {"action": "Confirm (Enter)", "key": "ENTER"},
+    "square": {"action": "Right click", "key": "MOUSE_RIGHT"},
+}
+
+
 class Mapper:
-    def __init__(self, profile, out):
+    """
+    Turns controller input into keys and mouse for one game.
+
+    Two sets of controls:
+      game  - the PlayStation layout.
+      menu  - for games whose menus need a mouse pointer: both sticks and the
+              d-pad move the pointer, Cross clicks, Circle goes back.
+    Buttons marked "menu": "toggle" (usually Options/Pause) switch between
+    them; PS + Options switches without pressing anything in the game.
+
+    A button can carry a "layer": hold it and other buttons do extra things.
+      mode "tap":  the button's own key is sent only when tapped on its own
+                   (e.g. tap L2 = whistle, hold L2 + D-pad = zoom).
+      mode "hold": the button's own key is held as normal and the layer works
+                   while it's held (e.g. hold Cross = interaction list, D-pad
+                   Up/Down = choose).
+    A layer can also set "left_stick": "pulse": the stick then taps the
+    direction key over and over instead of holding it (keyboard lock picking).
+    """
+
+    def __init__(self, profile, out, menu=None):
         self.p = profile
         self.out = out
         self.prev = {name: False for name in BUTTON_NAMES}
+        self.sent = {}              # button -> keys it pressed (released with it)
         self.move_held = set()
+        mm = profile.get("menu_mode") or {}
+        self.menu_on = bool(mm)
+        self.menu = bool(mm.get("start_in_menu")) if menu is None else (menu and self.menu_on)
+        self.menu_buttons = dict(MENU_DEFAULT)
+        for b, m in (mm.get("buttons") or {}).items():
+            self.menu_buttons[b] = m if isinstance(m, dict) else {"key": m}
+        self.cursor_speed = mm.get("cursor_speed", 16)
+        self.dpad_speed = mm.get("dpad_speed", 6)
+        self.mode_changed = 0.0
+        self.layer_btn = None       # button whose layer is active
+        self.layer_used = False
+        self.layer_since = 0.0
+        self.pulse_next = 0.0
         ls = profile.get("left_stick", {})
         sp = ls.get("analog_speed", {})
         self.speed_on = bool(sp.get("enabled"))
@@ -439,30 +505,154 @@ class Mapper:
         self.was_moving = False
         self.rest_since = None
         self.sector, self.sector_since = None, 0.0
-        if self.speed_on:
-            self.zero_speed()
+        self.no_switch = set()      # buttons pressed with PS: no menu switch on release
+        self.speed_hold = False     # True while a menu button is down
+        if self.speed_on and not self.menu:
+            self.zero_speed()       # (in menus the wheel would scroll lists: wait until we're back)
 
+    # ------------------------------------------------------------ helpers
     def zero_speed(self):
         for _ in range(self.levels + 1):
             self.out.press("WHEEL_DOWN")
         self.speed_level = 0
 
-    def update(self, state, sticks, dt, now):
+    def _layer(self):
+        if not self.layer_btn:
+            return None
+        return (self.p.get("buttons", {}).get(self.layer_btn) or {}).get("layer")
+
+    def set_menu(self, on, now):
+        on = bool(on) and self.menu_on
+        if on == self.menu:
+            return
+        self.menu = on
+        self.mode_changed = now
+        self._release_moves()
+        if on:
+            self.out.wheel_queue.clear()      # no leftover speed ticks scrolling a menu
+        elif self.speed_on:
+            self.zero_speed()
+
+    def _release_moves(self):
+        for k in self.move_held:
+            self.out.release(k)
+        self.move_held = set()
+        self.sector = None
+
+    # ------------------------------------------------------------ buttons
+    def _press(self, name, state, now):
         buttons = self.p.get("buttons", {})
+        if name == "options" and state.get("ps"):
+            self.set_menu(not self.menu, now)          # PS + Options: switch, send nothing
+            self.sent[name] = []
+            self.no_switch.add(name)
+            return
+        if self.menu:
+            m = self.menu_buttons.get(name)
+            if m is None:
+                m = buttons.get(name) if (buttons.get(name) or {}).get("menu") else None
+            keys = as_list((m or {}).get("key"))
+            for k in keys:
+                self.out.press(k)
+            self.sent[name] = keys
+            return
+        layer = self._layer()
+        if layer and name in layer.get("buttons", {}):
+            keys = as_list(layer["buttons"][name].get("key"))
+            for k in keys:
+                self.out.press(k)
+            self.sent[name] = keys
+            self.layer_used = True
+            return
+        m = buttons.get(name)
+        if not m:
+            self.sent[name] = []
+            return
+        lay = m.get("layer")
+        if lay and not self.layer_btn:
+            self.layer_btn, self.layer_used, self.layer_since = name, False, now
+            if lay.get("mode", "tap") == "tap":
+                self.sent[name] = []                   # wait: tap or hold?
+                return
+        if m.get("menu") in ("toggle", "enter") and self.menu_on:
+            self.out.wheel_queue.clear()      # a menu is about to open: no speed ticks into it
+            self.speed_hold = True
+        keys = as_list(m.get("key"))
+        for k in keys:
+            self.out.press(k)
+        self.sent[name] = keys
+
+    def _release(self, name, now):
+        for k in self.sent.pop(name, []):
+            self.out.release(k)
+        buttons = self.p.get("buttons", {})
+        m = buttons.get(name) or {}
+        if name == self.layer_btn:
+            lay = m.get("layer") or {}
+            if lay.get("mode", "tap") == "tap" and not self.layer_used and now - self.layer_since < 0.5:
+                for k in as_list(m.get("key")):
+                    self.out.tap(k, now)               # tapped on its own: its normal job
+            self.layer_btn = None
+            self._release_moves()
+        # switch between game and menu controls on release, so the key itself is finished
+        if name in self.no_switch:
+            self.no_switch.discard(name)
+        elif self.menu:
+            mm = self.menu_buttons.get(name) or {}
+            if mm.get("leave") or (name not in self.menu_buttons and m.get("menu") in ("toggle", "leave")):
+                self.set_menu(False, now)
+        elif m.get("menu") in ("toggle", "enter"):
+            self.speed_hold = False
+            self.set_menu(True, now)
+
+    # ------------------------------------------------------------ per frame
+    def update(self, state, sticks, dt, now):
         for name in BUTTON_NAMES:
-            m = buttons.get(name)
-            if not m:
-                continue
-            keys = as_list(m.get("key"))
             if state[name] and not self.prev[name]:
-                for k in keys:
-                    self.out.press(k)
+                self._press(name, state, now)
             elif not state[name] and self.prev[name]:
-                for k in keys:
-                    self.out.release(k)
+                self._release(name, now)
         self.prev = dict(state)
-        self._left_stick(sticks[0], sticks[1], now)
+        if self.menu:
+            self._menu_pointer(state, sticks, dt)
+            return
+        layer = self._layer()
+        if layer and layer.get("left_stick") == "pulse":
+            self._pulse(sticks[0], sticks[1], now, layer)
+        else:
+            self._left_stick(sticks[0], sticks[1], now)
         self._right_stick(sticks[2], sticks[3], dt)
+
+    def _menu_pointer(self, state, sticks, dt):
+        fx = fy = 0.0
+        for x, y in ((sticks[0], sticks[1]), (sticks[2], sticks[3])):
+            dx, dy, mag = radial(x, y, 0.15)
+            if mag:
+                sp = (mag ** 1.6) * self.cursor_speed * dt * 60
+                fx += dx * sp
+                fy += dy * sp
+        px = (1 if state.get("dpad_right") else 0) - (1 if state.get("dpad_left") else 0)
+        py = (1 if state.get("dpad_down") else 0) - (1 if state.get("dpad_up") else 0)
+        if px or py:
+            fx += px * self.dpad_speed * dt * 60
+            fy += py * self.dpad_speed * dt * 60
+        if fx or fy:
+            self.out.move_mouse(fx, fy)
+
+    def _pulse(self, x, y, now, layer):
+        """Lock picking on keyboard: tap the pointed-at direction key again and again."""
+        ls = self.p.get("left_stick", {})
+        self._release_moves()
+        dx, dy, mag = radial(x, y, max(0.35, ls.get("deadzone", 0.2)))
+        if not mag or now < self.pulse_next:
+            return
+        if abs(dx) > abs(dy):
+            keys = as_list(ls.get("right" if dx > 0 else "left"))
+        else:
+            keys = as_list(ls.get("down" if dy > 0 else "up"))
+        for k in keys:
+            self.out.tap(k, now, 0.05)
+        self.pulse_next = now + layer.get("pulse_ms", 120) / 1000
 
     def _left_stick(self, x, y, now):
         ls = self.p.get("left_stick", {})
@@ -471,8 +661,7 @@ class Mapper:
         dx, dy, mag = radial(x, y, ls.get("deadzone", 0.2))
         # 8 steady directions. A direction only changes when the stick is
         # clearly in the next one (no flicker on the edge), and each direction
-        # is held long enough for the game to notice it - this is what makes
-        # keyboard-style lockpicking work while you rotate the stick.
+        # is held long enough for the game to notice it.
         hyst = ls.get("hysteresis_deg", 10)
         min_hold = ls.get("min_hold_ms", 90) / 1000
         sector = None
@@ -500,7 +689,7 @@ class Mapper:
             self.out.press(k)
         self.move_held = want
 
-        if not self.speed_on:
+        if not self.speed_on or self.layer_btn or self.speed_hold:   # a held layer may use the wheel itself
             return
         if mag == 0:
             if self.was_moving:
@@ -540,9 +729,10 @@ class Mapper:
         self.out.move_mouse(dx * speed, dy * speed)
 
     def stop(self):
-        for k in self.move_held:
-            self.out.release(k)
-        self.move_held = set()
+        for name in list(self.sent):
+            for k in self.sent.pop(name):
+                self.out.release(k)
+        self._release_moves()
         self.out.release_all()
 
 
@@ -565,7 +755,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.2"
+APP_VERSION = "0.9.3"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -603,6 +793,24 @@ SPOTS = {
 }
 
 
+def _click_through(win):
+    win.update_idletasks()
+    if IS_WINDOWS:
+        hwnd = user32.GetAncestor(win.winfo_id(), 2)
+        style = user32.GetWindowLongW(hwnd, -20)
+        user32.SetWindowLongW(hwnd, -20, style | 0x80000 | 0x20 | 0x80 | 0x08000000 | 0x8)
+
+
+def _to_top(win):
+    if IS_WINDOWS:
+        hwnd = user32.GetAncestor(win.winfo_id(), 2)
+        user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+
+
+def short(btn):
+    return PRETTY[btn].split(" (")[0]
+
+
 class Overlay:
     """Hold-PS button list: a click-through panel that never takes focus."""
 
@@ -619,35 +827,106 @@ class Overlay:
         self.frame = tk.Frame(self.win, bg=INK, padx=22, pady=18,
                               highlightthickness=1, highlightbackground="#243a2e")
         self.frame.pack()
-        self.win.update_idletasks()
-        if IS_WINDOWS:
-            hwnd = user32.GetAncestor(self.win.winfo_id(), 2)
-            style = user32.GetWindowLongW(hwnd, -20)
-            user32.SetWindowLongW(hwnd, -20, style | 0x80000 | 0x20 | 0x80 | 0x08000000 | 0x8)
+        _click_through(self.win)
+        # small note for "Menu controls" / "Game controls"
+        self.note = tk.Toplevel(master)
+        self.note.overrideredirect(True)
+        self.note.attributes("-topmost", True)
+        self.note.attributes("-alpha", 0.0)
+        self.note.configure(bg=INK)
+        self.note_lbl = tk.Label(self.note, text="", fg=WHITE, bg=INK, font=(body, 12, "bold"), padx=18, pady=10)
+        self.note_lbl.pack()
+        self.note.geometry("+40+40")
+        _click_through(self.note)
+        self.note_until = 0.0
+        self.profile, self.menu = None, None
 
-    def set_profile(self, p):
+    def set_profile(self, p, menu=False):
+        if p is self.profile and menu == self.menu:
+            return
+        self.profile, self.menu = p, menu
         tk = self.tk
         for w in self.frame.winfo_children():
             w.destroy()
+        H = lambda text, col, row, pad=(0, 8): tk.Label(
+            self.frame, text=text, fg="#ebd29a", bg=INK, font=(self.body, 10, "bold"), anchor="w").grid(
+            row=row, column=col, columnspan=2, sticky="w", pady=pad)
+
+        def line(col, row, a, b, dim=False):
+            tk.Label(self.frame, text=a, fg=WHITE if not dim else "#dcc8a4", bg=INK,
+                     font=(self.body, 11, "bold"), anchor="w").grid(row=row, column=col, sticky="w", pady=1)
+            tk.Label(self.frame, text=b, fg="#e6d6b2", bg=INK, font=(self.body, 11),
+                     anchor="w").grid(row=row, column=col + 1, sticky="w", padx=(14, 28), pady=1)
         tk.Label(self.frame, text=p.get("name", ""), fg=WHITE, bg=INK, font=(self.disp, 15, "bold"),
-                 anchor="w").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
-        rows = [(PRETTY[b].split(" (")[0], m.get("action", "")) for b in BUTTON_NAMES
-                for m in [p.get("buttons", {}).get(b)] if m and m.get("action")]
-        rows += [("Left stick", "Move, push further to go faster"), ("Right stick", "Camera")]
-        for i, (btn, action) in enumerate(rows, 1):
-            tk.Label(self.frame, text=btn, fg=WHITE, bg=INK, font=(self.body, 11, "bold"),
-                     anchor="w").grid(row=i, column=0, sticky="w", pady=1)
-            tk.Label(self.frame, text=action, fg="#e6d6b2", bg=INK, font=(self.body, 11),
-                     anchor="w").grid(row=i, column=1, sticky="w", padx=(18, 0), pady=1)
+                 anchor="w").grid(row=0, column=0, columnspan=4, sticky="w")
+        mode = "Menu controls" if menu else "Game controls"
+        tip = "   PS + Options switches" if p.get("menu_mode") else ""
+        tk.Label(self.frame, text=mode + tip, fg="#dcc8a4", bg=INK, font=(self.body, 10),
+                 anchor="w").grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 10))
+        buttons = p.get("buttons", {})
+        if menu:
+            r = 2
+            line(0, r, "Sticks / D-pad", "Move the pointer"); r += 1
+            mb = dict(MENU_DEFAULT)
+            mb.update({b: (m if isinstance(m, dict) else {"key": m})
+                       for b, m in (p.get("menu_mode") or {}).get("buttons", {}).items()})
+            for b in BUTTON_NAMES:
+                m = mb.get(b) or (buttons.get(b) if (buttons.get(b) or {}).get("menu") else None)
+                if m and as_list(m.get("key")) not in ([], ["NONE"]):
+                    act = m.get("action") or ""
+                    if m.get("leave") or (b not in mb and m.get("menu") in ("toggle", "leave")):
+                        act = (act + ", back to the game").lstrip(", ")
+                    line(0, r, short(b), act); r += 1
+            return
+        r = 2
+        H("CONTROLLER", 0, r); r += 1
+        for b in BUTTON_NAMES:
+            m = buttons.get(b)
+            if not m or not m.get("action"):
+                continue
+            act = m.get("action", "")
+            if (m.get("layer") or {}).get("mode", "tap") == "tap" and m.get("layer"):
+                act += " (tap)"
+            line(0, r, short(b), act); r += 1
+        line(0, r, "Left stick", "Move, push further to go faster"); r += 1
+        line(0, r, "Right stick", "Camera"); r += 1
+        r2 = 2
+        for b in BUTTON_NAMES:
+            lay = (buttons.get(b) or {}).get("layer")
+            if not lay:
+                continue
+            H(f"HOLD {short(b).upper()} +", 2, r2); r2 += 1
+            for b2 in BUTTON_NAMES:
+                m2 = lay.get("buttons", {}).get(b2)
+                if m2 and m2.get("action"):
+                    line(2, r2, short(b2), m2["action"]); r2 += 1
+            if lay.get("left_stick") == "pulse":
+                line(2, r2, "Left stick", lay.get("left_stick_action", "Tap direction keys")); r2 += 1
+            r2 += 1
+        other = p.get("_other_keys") or []
+        if other:
+            H("ONLY ON THE KEYBOARD", 2, r2); r2 += 1
+            for name, key in other:
+                line(2, r2, key_label(key), name, dim=True); r2 += 1
 
     def show(self, on):
         if on == self.visible:
             return
         self.visible = on
         self.win.attributes("-alpha", 0.94 if on else 0.0)
-        if on and IS_WINDOWS:
-            hwnd = user32.GetAncestor(self.win.winfo_id(), 2)
-            user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+        if on:
+            _to_top(self.win)
+
+    def flash(self, text, now, secs=1.6):
+        self.note_lbl.configure(text=text)
+        self.note.attributes("-alpha", 0.94)
+        _to_top(self.note)
+        self.note_until = now + secs
+
+    def tick(self, now):
+        if self.note_until and now >= self.note_until:
+            self.note.attributes("-alpha", 0.0)
+            self.note_until = 0.0
 
 
 KEY_LABELS = {"LSHIFT": "Shift", "RSHIFT": "Right Shift", "LCTRL": "Ctrl", "RCTRL": "Right Ctrl",
@@ -907,6 +1186,7 @@ class App:
         self.out = Output()
         self.pad = None
         self.mapper = None
+        self.menu_memory = {}      # game -> were menu controls on when it left the front
         self.active_exe = None
         self.next_check = 0.0
         self.next_ui = 0.0
@@ -1182,6 +1462,28 @@ class App:
                 self.keycap(cell, " + ".join(key_label(k) for k in keys)).pack(side="left")
             self._row(r, PRETTY[btn].split(" (")[0], m.get("action", ""), cell)
             r += 1
+        for btn in BUTTON_NAMES:
+            lay = (p.get("buttons", {}).get(btn) or {}).get("layer")
+            if not lay:
+                continue
+            for b2 in BUTTON_NAMES:
+                m2 = lay.get("buttons", {}).get(b2)
+                if not m2 or not m2.get("action"):
+                    continue
+                cell = ctk.CTkFrame(self.table, fg_color="transparent")
+                keys = [k for k in as_list(m2.get("key")) if k != "NONE"]
+                if keys:
+                    self.keycap(cell, " + ".join(key_label(k) for k in keys)).pack(side="left")
+                self._row(r, f"{short(btn)} + {short(b2)}", m2["action"], cell)
+                r += 1
+            if lay.get("left_stick") == "pulse":
+                self._row(r, f"{short(btn)} + Left stick", lay.get("left_stick_action", "Tap direction keys"))
+                r += 1
+        if p.get("menu_mode"):
+            self._row(r, "In menus", "Sticks or D-pad: pointer. Cross: select. Circle: back")
+            r += 1
+            self._row(r, "PS + Options", "Switch between game and menu controls")
+            r += 1
 
     # --------------------------------------------------------------- actions
     def open_prompts(self):
@@ -1299,15 +1601,23 @@ class App:
                         resolved, report = resolve_profile(self.profiles[exe], FOREGROUND_PATH[0])
                         resolved, report = your_settings.apply(resolved, report, self.user_settings)
                         self.current = resolved
-                        self.mapper = Mapper(resolved, self.out)
+                        self.mapper = Mapper(resolved, self.out, menu=self.menu_memory.get(exe))
+                        self.mapper_exe = exe
                         self._show_game(resolved, report)
-                        self.overlay.set_profile(resolved)
+                        self.overlay.set_profile(resolved, self.mapper.menu)
+                        if self.mapper.menu:
+                            self.overlay.flash("Menu controls: sticks move the pointer, Cross selects", now, 2.5)
 
             if self.pad:
                 self.state, self.sticks, _ = self.pad.read()
                 if self.mapper:
+                    was_menu = self.mapper.menu
                     self.mapper.update(self.state, self.sticks, dt, now)
+                    if self.mapper.menu != was_menu:
+                        self.overlay.flash("Menu controls" if self.mapper.menu else "Game controls", now)
+                    self.overlay.set_profile(self.mapper.p, self.mapper.menu)
                     self.overlay.show(self.state.get(self.mapper.p.get("overlay_button", "ps"), False))
+            self.overlay.tick(now)
             self.out.tick(now)
 
             if self.mapper is None and getattr(self, "_shown_status", None) != self.lib_status:
@@ -1323,6 +1633,8 @@ class App:
 
     def _stop_mapper(self):
         self.current = None
+        if self.mapper and getattr(self, "mapper_exe", None):
+            self.menu_memory[self.mapper_exe] = self.mapper.menu   # same controls when you come back
         if self.mapper:
             self.mapper.stop()
             self.mapper = None

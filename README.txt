@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.2  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.3  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 
@@ -40,6 +40,17 @@ PLAYING
    the game is in a window or borderless window; Alt+Enter switches.)
 
 Analog speed: like on PS2, push the left stick further to move faster.
+
+MENU CONTROLS (new in 0.9.3): in games whose menus need a mouse pointer,
+Tapsquatch switches to menu controls when you pause or open a menu:
+both sticks and the D-pad move the pointer, Cross selects, Circle goes
+back. It switches back when you close the menu. If it ever gets out of
+step, PS + Options switches between game and menu controls by hand.
+
+HOLD BUTTONS (new in 0.9.3): some games put extra actions behind a held
+button, e.g. in Pandora Tomorrow tap L2 to whistle, or hold L2 and press
+D-pad Up/Down to zoom. Hold PS to see them all, plus any of the game's
+keys that are only on the keyboard.
 
 
 THE GAME LIBRARY

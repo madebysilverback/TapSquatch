@@ -206,20 +206,24 @@ def resolve_profile(profile, exe_path):
     report = {}
     binds = player_bindings(profile, exe_path) if any(
         m.get("commands") for m in profile.get("buttons", {}).values()) else []
-    for btn, m in p.get("buttons", {}).items():
+    def resolve(m, tag):
         if m.get("key") and m.get("key") != "NONE":
-            report[btn] = "yours"
-            continue
+            report[tag] = "yours"
+            return
         k = find_key(m.get("commands", []), binds, prefer=m.get("default_key"))
         if k:
-            m["key"], report[btn] = k, "game"
+            m["key"], report[tag] = k, "game"
         elif m.get("default_key") and m.get("default_key") != "NONE":
-            m["key"], report[btn] = m["default_key"], "default"
+            m["key"], report[tag] = m["default_key"], "default"
         else:
             m["key"] = "NONE"
             if m.get("action"):
-                report[btn] = "missing"
+                report[tag] = "missing"
                 m["check"] = True
+    for btn, m in p.get("buttons", {}).items():
+        resolve(m, btn)
+        for b2, m2 in (m.get("layer") or {}).get("buttons", {}).items():
+            resolve(m2, f"{btn}+{b2}")
     ls = p.get("left_stick", {})
     for d in ("up", "down", "left", "right"):
         if ls.get("mode", "keys") == "keys" and not ls.get(d):
@@ -227,7 +231,50 @@ def resolve_profile(profile, exe_path):
                      or ls.get(f"{d}_default")
                      or {"up": "W", "down": "S", "left": "A", "right": "D"}[d])
     p["_bindings_found"] = len(binds)
+    p["_other_keys"] = other_keys(p, binds)
     return p, report
+
+
+_SKIP = re.compile(r"(^|\b)(axis|amouse|aturn|alookup|abaselook|button\s+b|onrelease|"
+                   r"moveforward|movebackward|strafeleft|straferight|turnleft|turnright|lookup|lookdown)", re.I)
+
+
+def pretty_command(cmd):
+    """'ReloadGun' -> 'Reload gun', 'NightVision | OnRelease X' -> 'Night vision'."""
+    first = re.split(r"[|;]", cmd)[0].strip()
+    first = re.sub(r"^(set|toggle)\s+", "", first, flags=re.I)
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", first).replace("_", " ").split()
+    text = " ".join(words)[:32]
+    return text[:1].upper() + text[1:].lower() if text else ""
+
+
+def other_keys(p, binds):
+    """Game actions bound to a key that no button on the controller sends: [(action, key)]."""
+    used, cmds = set(), set()
+    entries = []
+    for m in p.get("buttons", {}).values():
+        entries.append(m)
+        entries += list((m.get("layer") or {}).get("buttons", {}).values())
+    for m in entries:
+        used.update(k for k in ([m.get("key")] if isinstance(m.get("key"), str) else (m.get("key") or [])))
+        cmds.update(_norm(c) for c in m.get("commands", []))
+    ls = p.get("left_stick", {})
+    for d in ("up", "down", "left", "right"):
+        v = ls.get(d)
+        used.update([v] if isinstance(v, str) else (v or []))
+    out, seen = [], set()
+    for b in binds:
+        if b["key"] in used or b["key"].startswith(("MOUSE_", "WHEEL_")):
+            continue
+        cmd = b["command"]
+        if _SKIP.search(cmd) or _norm(re.split(r"[|;]", cmd)[0]) in cmds or len(cmd) > 80:
+            continue
+        name = pretty_command(cmd)
+        if not name or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        out.append((name, b["key"]))
+    return out[:16]
 
 
 # ------------------------------------------------------------- Steam games
