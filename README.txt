@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.5.1  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.5.2  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 
@@ -42,7 +42,8 @@ PLAYING
 Analog speed: like on PS2, push the left stick further to move faster.
 
 NEW IN 0.9.5.1
-- No more wait when a game starts: the controller works straight away.
+- No more wait when a game starts or when you switch back to it: the
+  controller works straight away.
 - Cross skips intro videos when a game has just started.
 - Tapsquatch starts with Windows and waits in the tray (bottom right, by
   the clock). Closing the window keeps it running; right-click the tray

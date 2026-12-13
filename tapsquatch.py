@@ -787,7 +787,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.5.1"
+APP_VERSION = "0.9.5.2"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -1241,6 +1241,7 @@ class SettingsWindow:
         else:
             self.app.user_settings.pop(self.pid, None)
         your_settings.save(PROFILE_DIR, self.app.user_settings)
+        self.app.resolved_cache.clear()           # use the new settings next time the game is in front
         self.app.status.configure(text="Settings saved. They apply when you go back to the game.")
         self.win.destroy()
 
@@ -1314,6 +1315,7 @@ class App:
         self._games_scanning = False
         self._games_dirty = False
         self.last_pid = {}
+        self.resolved_cache = {}   # game -> (process id, layouts stamp, resolved layout, report)
         self.next_sync = time.perf_counter() + 6 * 3600
         threading.Thread(target=self._sync_library, daemon=True).start()
 
@@ -1781,8 +1783,13 @@ class App:
                     self.active_exe = exe
                     if exe in self.profiles and self.pad:
                         t0 = time.perf_counter()
-                        resolved, report = resolve_profile(self.profiles[exe], FOREGROUND_PATH[0])
-                        resolved, report = your_settings.apply(resolved, report, self.user_settings)
+                        cached = self.resolved_cache.get(exe)
+                        if cached and cached[0] == FOREGROUND_PID[0] and cached[1] == self.stamp:
+                            resolved, report = cached[2], cached[3]     # same copy of the game: no re-reading
+                        else:
+                            resolved, report = resolve_profile(self.profiles[exe], FOREGROUND_PATH[0])
+                            resolved, report = your_settings.apply(resolved, report, self.user_settings)
+                            self.resolved_cache[exe] = (FOREGROUND_PID[0], self.stamp, resolved, report)
                         self.current = resolved
                         fresh = self.last_pid.get(exe) != FOREGROUND_PID[0]      # just started: intro videos
                         self.last_pid[exe] = FOREGROUND_PID[0]
