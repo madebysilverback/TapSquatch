@@ -762,7 +762,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.4"
+APP_VERSION = "0.9.5"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -866,14 +866,15 @@ class Overlay:
                      anchor="w").grid(row=row, column=col + 1, sticky="w", padx=(14, 28), pady=1)
         tk.Label(self.frame, text=p.get("name", ""), fg=WHITE, bg=INK, font=(self.disp, 15, "bold"),
                  anchor="w").grid(row=0, column=0, columnspan=4, sticky="w")
-        mode = "Menu controls" if menu else "Game controls"
-        tip = "   PS + Options switches" if p.get("menu_mode") else ""
+        mode = "Menu controls are on" if menu else "Game controls"
+        tip = "   (PS + Options switches)" if p.get("menu_mode") else ""
         tk.Label(self.frame, text=mode + tip, fg="#dcc8a4", bg=INK, font=(self.body, 10),
                  anchor="w").grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 10))
         buttons = p.get("buttons", {})
-        if menu:
-            r = 2
-            line(0, r, "Sticks / D-pad", "Move the pointer"); r += 1
+        r2 = 2
+        if menu:                                   # menu controls are on: list them first, beside the layout
+            H("MENU CONTROLS (ON NOW)", 2, r2); r2 += 1
+            line(2, r2, "Sticks / D-pad", "Move the pointer"); r2 += 1
             mb = dict(MENU_DEFAULT)
             mb.update({b: (m if isinstance(m, dict) else {"key": m})
                        for b, m in (p.get("menu_mode") or {}).get("buttons", {}).items()})
@@ -881,10 +882,11 @@ class Overlay:
                 m = mb.get(b) or (buttons.get(b) if (buttons.get(b) or {}).get("menu") else None)
                 if m and as_list(m.get("key")) not in ([], ["NONE"]):
                     act = m.get("action") or ""
-                    if m.get("leave") or (b not in mb and m.get("menu") in ("toggle", "leave")):
+                    if (m.get("leave") or (b not in mb and m.get("menu") in ("toggle", "leave"))) \
+                            and "game" not in act.lower():
                         act = (act + ", back to the game").lstrip(", ")
-                    line(0, r, short(b), act); r += 1
-            return
+                    line(2, r2, short(b), act); r2 += 1
+            r2 += 1
         r = 2
         H("CONTROLLER", 0, r); r += 1
         for b in BUTTON_NAMES:
@@ -897,7 +899,6 @@ class Overlay:
             line(0, r, short(b), act); r += 1
         line(0, r, "Left stick", "Move, push further to go faster"); r += 1
         line(0, r, "Right stick", "Camera"); r += 1
-        r2 = 2
         for b in BUTTON_NAMES:
             lay = (buttons.get(b) or {}).get("layer")
             if not lay:
@@ -1612,6 +1613,9 @@ class App:
                         self.mapper_exe = exe
                         self._show_game(resolved, report)
                         self.overlay.set_profile(resolved, self.mapper.menu)
+                        if self.profiles[exe].get("prompts") == "auto":
+                            threading.Thread(target=self._auto_prompts, daemon=True,
+                                             args=(self.profiles[exe], FOREGROUND_PATH[0])).start()
                         if self.mapper.menu:
                             self.overlay.flash("Menu controls: sticks move the pointer, Cross selects", now, 2.5)
 
@@ -1624,6 +1628,9 @@ class App:
                         self.overlay.flash("Menu controls" if self.mapper.menu else "Game controls", now)
                     self.overlay.set_profile(self.mapper.p, self.mapper.menu)
                     self.overlay.show(self.state.get(self.mapper.p.get("overlay_button", "ps"), False))
+            if getattr(self, "prompt_msg", None):
+                self.overlay.flash(self.prompt_msg, now, 7)
+                self.prompt_msg = None
             self.overlay.tick(now)
             self.out.tick(now)
 
@@ -1637,6 +1644,17 @@ class App:
         except Exception as e:  # noqa: BLE001
             self.status.configure(text=f"Problem: {e}", text_color="#b3261e")
         self.root.after(4, self.tick)
+
+    def _auto_prompts(self, profile, exe_path):
+        """Keep the game's own button hints in PlayStation buttons (backed up, undo with Tapsquatch Prompts)."""
+        try:
+            import prompts_patcher
+            from bindings import game_root_from_exe
+            n = prompts_patcher.apply_quiet(profile, game_root_from_exe(exe_path))
+            if n:
+                self.prompt_msg = "Button hints switched to PlayStation buttons. Restart the game to see them all."
+        except Exception as e:  # noqa: BLE001
+            self.prompt_msg = f"Couldn't update the game's button hints: {e}"
 
     def _stop_mapper(self):
         self.current = None

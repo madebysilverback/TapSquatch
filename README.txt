@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.4  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.5  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 
@@ -47,8 +47,10 @@ both sticks and the D-pad move the pointer, Cross selects, Circle goes
 back. It switches back when you close the menu. If it ever gets out of
 step, PS + Options switches between game and menu controls by hand.
 
-BUTTON HINTS (improved in 0.9.4): run "Tapsquatch Prompts" from the Start
-menu and pick your game. It changes the game's own on-screen hints to
+BUTTON HINTS (0.9.5): for games marked for it (Pandora Tomorrow so far),
+Tapsquatch does this by itself when the game comes to the front - restart
+the game once to see them. For other games run "Tapsquatch Prompts" from
+the Start menu and pick your game. It changes the game's own on-screen hints to
 your PlayStation buttons (e.g. "press the Equip key (Square)"), shows you
 every change first and keeps the originals so it can undo them. In
 Pandora Tomorrow it also turns the old Xbox button names in the gadget

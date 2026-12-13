@@ -360,6 +360,10 @@ def apply(profile, game_dir):
     if input("\nApply these changes? Type Y and press Enter: ").strip().lower() != "y":
         print("Cancelled - nothing changed.")
         return
+    try:
+        os.remove(auto_off_path(profile))              # automatic updates back on
+    except OSError:
+        pass
     for path, source, new_text, enc, bom, diffs in changes:
         bpath = backup_path(profile, game_dir, path)
         if not os.path.isfile(bpath):
@@ -373,8 +377,51 @@ def apply(profile, game_dir):
     print("Originals are saved in the 'backups' folder (option 3 restores them).")
 
 
+def auto_off_path(profile):
+    """When this file exists the app leaves the game's hints alone (the player chose Restore)."""
+    return os.path.join(BACKUP_DIR, slug(profile["name"]) + ".no-auto")
+
+
+def _looks_patched(text):
+    return any(f"{o}{lab}{c}" in text or f"={lab}" in text
+               for lab in ("Cross", "Square", "Triangle", "Circle") for o, c in (("(", ")"),))
+
+
+def apply_quiet(profile, game_dir):
+    """
+    Used by the app when the game comes to the front: brings the game's
+    hints up to date with no questions. Returns how many files it changed
+    (0 when they were already right). Steam putting the originals back,
+    or a new layout, is picked up the next time.
+    """
+    if not game_dir or os.path.isfile(auto_off_path(profile)):
+        return 0
+    changed = 0
+    for path, source, new_text, enc, bom, diffs in compute_changes(profile, game_dir):
+        if not diffs:
+            continue
+        current = read_text(path)[0]
+        if current == new_text:
+            continue                                  # already done
+        bpath = backup_path(profile, game_dir, path)
+        if os.path.isfile(bpath) and current != read_text(bpath)[0] and not _looks_patched(current):
+            os.remove(bpath)                          # the game itself was updated: that's the new original
+            return changed + apply_quiet(profile, game_dir)
+        if not os.path.isfile(bpath):
+            os.makedirs(os.path.dirname(bpath), exist_ok=True)
+            shutil.copy2(path, bpath)
+        write_text(path, new_text, enc, bom)
+        changed += 1
+    return changed
+
+
 def restore(profile, game_dir):
     root = os.path.join(BACKUP_DIR, slug(profile["name"]))
+    try:
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        open(auto_off_path(profile), "w").close()     # and stop the app re-applying them
+    except OSError:
+        pass
     if not os.path.isdir(root):
         print("No backups found - the game's files were never changed.")
         return
