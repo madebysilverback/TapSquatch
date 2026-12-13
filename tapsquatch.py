@@ -530,6 +530,7 @@ class Mapper:
         self.speed_hold = False     # True while a menu button is down
         self.layer_menu = set()     # layer buttons that open a menu screen when let go
         self.chosen_at = None       # when controls were last chosen (not switched automatically)
+        self.switch_reason = ""
         if self.speed_on and not self.menu:
             self.zero_speed()       # (in menus the wheel would scroll lists: wait until we're back)
 
@@ -576,11 +577,16 @@ class Mapper:
             m = self.menu_buttons.get(name)
             if m is None:
                 m = buttons.get(name) if (buttons.get(name) or {}).get("menu") else None
-            keys = as_list((m or {}).get("key"))
-            for k in keys:
-                self.out.press(k)
-            self.sent[name] = keys
-            return
+            if m is None and name in GAME_ONLY and (buttons.get(name) or {}).get("action"):
+                # a button with no job in menus: the player is clearly playing, so switch now
+                self.set_menu(False, now)
+                self.switch_reason = f"{name} pressed"
+            else:
+                keys = as_list((m or {}).get("key"))
+                for k in keys:
+                    self.out.press(k)
+                self.sent[name] = keys
+                return
         layer = self._layer()
         if layer and name in layer.get("buttons", {}):
             entry = layer["buttons"][name]
@@ -837,6 +843,10 @@ def _to_top(win):
     if IS_WINDOWS:
         hwnd = user32.GetAncestor(win.winfo_id(), 2)
         user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+
+
+# Buttons that do nothing while menu controls are on: pressing one means you're playing.
+GAME_ONLY = ("r1", "r2", "l1", "l2", "l3", "r3")
 
 
 def layout_checked(p):
@@ -1850,6 +1860,9 @@ class App:
                             self.mapper.set_menu(want, now, auto=True)
                             auto = True
                     if self.mapper.menu != was_menu:
+                        log(f"switched to {'menu' if self.mapper.menu else 'game'} controls: "
+                            f"{'automatically (pointer)' if auto else (self.mapper.switch_reason or 'button')}")
+                        self.mapper.switch_reason = ""
                         self.overlay.flash(("Menu controls" if self.mapper.menu else "Game controls")
                                            + (" (switched automatically)" if auto else ""), now)
                         self.pad.rumble()
