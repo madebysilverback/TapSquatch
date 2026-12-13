@@ -44,7 +44,8 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           # version comes from APP_VERSION in tapsquatch.py, so this file never needs editing
-          $ver = (Select-String -Path tapsquatch.py -Pattern 'APP_VERSION = "([0-9.]+)"').Matches[0].Groups[1].Value + ".0"
+          $ver = (Select-String -Path tapsquatch.py -Pattern 'APP_VERSION = "([0-9.]+)"').Matches[0].Groups[1].Value
+          if ($ver.Split(".").Count -lt 4) { $ver = "$ver.0" }   # 0.9.5 -> 0.9.5.0; 0.9.5.1 stays as it is
           if ("${{ github.ref }}" -like "refs/tags/v*") { $ver = "${{ github.ref_name }}".TrimStart("v") }
           & $iscc "/DAppVersion=$ver" installer\Tapsquatch.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
