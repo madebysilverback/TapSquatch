@@ -290,14 +290,30 @@ def find_game(profile):
 
 
 def text_files(game_dir, profile):
-    files = []
+    """Every .int text file in the game: the usual folders first, then anywhere up to 4 levels down."""
+    files, seen = [], set()
+
+    def add(path):
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            files.append(path)
     for folder in profile.get("game_files", {}).get("text_folders", ["system"]):
         full = os.path.join(game_dir, *folder.split("/"))
-        if not os.path.isdir(full):
-            continue
-        for fn in sorted(os.listdir(full)):
+        if os.path.isdir(full):
+            for fn in sorted(os.listdir(full)):
+                if fn.lower().endswith(".int"):
+                    add(os.path.join(full, fn))
+    base = os.path.abspath(game_dir).rstrip("\\/").count(os.sep)
+    for d, dirs, fns in os.walk(game_dir):
+        if os.path.abspath(d).count(os.sep) - base >= 4:
+            dirs[:] = []
+        dirs[:] = [x for x in dirs if x.lower() not in ("backups", "saves", "save", "screenshots")]
+        for fn in sorted(fns):
             if fn.lower().endswith(".int"):
-                files.append(os.path.join(full, fn))
+                add(os.path.join(d, fn))
+        if len(files) > 3000:
+            break
     return files
 
 
@@ -313,8 +329,11 @@ def hide_user(path):
 
 # ------------------------------------------------------------------ actions
 
-def compute_changes(profile, game_dir):
+def compute_changes(profile, game_dir, keys_only=False):
+    """keys_only: change just the game's key-name list (IK_Space=Space -> Cross), the safest part."""
     rules, key_to_label, fixed = build_rules(profile, game_dir)
+    if keys_only:
+        rules, fixed = [], []
     changes = []   # (path, source_path, new_text, enc, bom, [(lineno, old, new)])
     for path in text_files(game_dir, profile):
         bpath = backup_path(profile, game_dir, path)
@@ -387,7 +406,7 @@ def _looks_patched(text):
                for lab in ("Cross", "Square", "Triangle", "Circle") for o, c in (("(", ")"),))
 
 
-def apply_quiet(profile, game_dir):
+def apply_quiet(profile, game_dir, keys_only=False):
     """
     Used by the app when the game comes to the front: brings the game's
     hints up to date with no questions. Returns how many files it changed
@@ -397,7 +416,7 @@ def apply_quiet(profile, game_dir):
     if not game_dir or os.path.isfile(auto_off_path(profile)):
         return 0
     changed = 0
-    for path, source, new_text, enc, bom, diffs in compute_changes(profile, game_dir):
+    for path, source, new_text, enc, bom, diffs in compute_changes(profile, game_dir, keys_only):
         if not diffs:
             continue
         current = read_text(path)[0]
@@ -406,7 +425,7 @@ def apply_quiet(profile, game_dir):
         bpath = backup_path(profile, game_dir, path)
         if os.path.isfile(bpath) and current != read_text(bpath)[0] and not _looks_patched(current):
             os.remove(bpath)                          # the game itself was updated: that's the new original
-            return changed + apply_quiet(profile, game_dir)
+            return changed + apply_quiet(profile, game_dir, keys_only)
         if not os.path.isfile(bpath):
             os.makedirs(os.path.dirname(bpath), exist_ok=True)
             shutil.copy2(path, bpath)

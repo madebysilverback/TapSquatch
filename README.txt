@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.5  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.5.1  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 
@@ -40,6 +40,22 @@ PLAYING
    the game is in a window or borderless window; Alt+Enter switches.)
 
 Analog speed: like on PS2, push the left stick further to move faster.
+
+NEW IN 0.9.5.1
+- No more wait when a game starts: the controller works straight away.
+- Cross skips intro videos when a game has just started.
+- Tapsquatch starts with Windows and waits in the tray (bottom right, by
+  the clock). Closing the window keeps it running; right-click the tray
+  icon to quit. Turn this off in Settings.
+- It updates itself when a new version is out (never during a game).
+- Menu controls switch on and off by themselves once Tapsquatch has
+  learned a game (it watches the mouse pointer while you play).
+- Play buttons for your installed games, and "Checked" / "Untested" labels.
+  On an untested game, tell us "Works well" or "Something's wrong".
+- PlayStation buttons in the game's own hints for more games.
+- Lightbar: orange in game, blue when menu controls are on.
+- "Send a log" (bottom of the window) opens the folder with a log file.
+  If something doesn't work, send that file to tapsquatch@madebysilverback.com.
 
 MENU CONTROLS (new in 0.9.3): in games whose menus need a mouse pointer,
 Tapsquatch switches to menu controls when you pause or open a menu:

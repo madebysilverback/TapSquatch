@@ -20,6 +20,7 @@ Run:   python tapsquatch.py
 
 import ctypes
 import json
+import re
 import math
 import os
 import sys
@@ -178,6 +179,7 @@ def send_wheel(steps):
 
 
 FOREGROUND_PATH = [None]   # full path of the last program seen in front
+FOREGROUND_PID = [None]    # its process id (a new id = the game was started again)
 
 
 def foreground_exe():
@@ -199,6 +201,7 @@ def foreground_exe():
         size = wintypes.DWORD(1024)
         if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
             FOREGROUND_PATH[0] = buf.value
+            FOREGROUND_PID[0] = pid.value
             return os.path.basename(buf.value).lower()
     finally:
         kernel32.CloseHandle(handle)
@@ -316,6 +319,24 @@ class Pad:
 
     def _button(self, idx):
         return idx is not None and idx < self.js.get_numbuttons() and self.js.get_button(idx)
+
+    def rumble(self, strength=0.35, ms=110):
+        """A short buzz (quietly does nothing where SDL can't)."""
+        try:
+            self.js.rumble(strength, strength, ms)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def light(self, rgb):
+        """Lightbar colour, where pygame/SDL allow it."""
+        for name in ("set_led", "set_light"):
+            fn = getattr(self.js, name, None)
+            if fn:
+                try:
+                    fn(rgb)
+                    return
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _axis(self, idx):
         if idx is None or idx >= self.js.get_numaxes():
@@ -508,6 +529,7 @@ class Mapper:
         self.no_switch = set()      # buttons pressed with PS: no menu switch on release
         self.speed_hold = False     # True while a menu button is down
         self.layer_menu = set()     # layer buttons that open a menu screen when let go
+        self.chosen_at = None       # when controls were last chosen (not switched automatically)
         if self.speed_on and not self.menu:
             self.zero_speed()       # (in menus the wheel would scroll lists: wait until we're back)
 
@@ -522,8 +544,10 @@ class Mapper:
             return None
         return (self.p.get("buttons", {}).get(self.layer_btn) or {}).get("layer")
 
-    def set_menu(self, on, now):
+    def set_menu(self, on, now, auto=False):
         on = bool(on) and self.menu_on
+        if not auto:
+            self.chosen_at = now                 # the player (or a known game screen) chose this
         if on == self.menu:
             return
         self.menu = on
@@ -750,6 +774,7 @@ import webbrowser  # noqa: E402
 import library  # noqa: E402
 import your_settings  # noqa: E402
 from bindings import installed_steam_games, resolve_profile  # noqa: E402
+import plugplay  # noqa: E402
 from prompts_patcher import steam_libraries  # noqa: E402
 
 SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", "#6a5a48"),
@@ -762,7 +787,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.5"
+APP_VERSION = "0.9.5.1"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -812,6 +837,18 @@ def _to_top(win):
     if IS_WINDOWS:
         hwnd = user32.GetAncestor(win.winfo_id(), 2)
         user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+
+
+def layout_checked(p):
+    return (p or {}).get("status", "made with AI") not in ("made with AI", "read from a public controls table")
+
+
+GAME_LIGHT = (193, 95, 44)      # Tapsquatch orange while playing
+MENU_LIGHT = (70, 120, 255)     # blue while the menu controls are on
+
+
+def slug_name(text):
+    return re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-") or "game"
 
 
 def short(btn):
@@ -953,6 +990,30 @@ def key_label(k):
     return k.replace("_", " ").title() if len(k) > 1 else k
 
 
+_LOG_SEEN = {}
+
+
+def log(msg, once_key=None):
+    """Diagnostics for 'Send a log' (logs/tapsquatch-log.txt). once_key: only log that kind once a minute."""
+    try:
+        now = time.time()
+        if once_key is not None:
+            if now - _LOG_SEEN.get(once_key, 0) < 60:
+                return
+            _LOG_SEEN[once_key] = now
+        folder = os.path.join(APP_DIR, "logs")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "tapsquatch-log.txt")
+        if os.path.isfile(path) and os.path.getsize(path) > 400_000:
+            os.replace(path, path + ".old")
+        home = os.path.expanduser("~")
+        msg = str(msg).replace(home, "%USERPROFILE%") if home and home != "~" else str(msg)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _walk2(root):
     """Folders up to three levels down (enough to find a game's .exe)."""
     base = root.rstrip("\\/").count(os.sep)
@@ -1064,6 +1125,32 @@ class SettingsWindow:
         ls = p.get("left_stick", {})
         mls = d.get("left_stick", {})
         sets = lambda part, key: (lambda v: d.setdefault(part, {}).__setitem__(key, v))
+
+        app = self.app
+        gen = self.card("Tapsquatch", "These apply to every game and save straight away.")
+
+        def general(key, after=None):
+            def change(v):
+                app.settings[key] = v
+                app.save_settings()
+                if after:
+                    after(v)
+            return change
+
+        def autostart(v):
+            try:
+                plugplay.set_autostart(v)
+            except Exception:  # noqa: BLE001
+                pass
+        self.switch(gen, 0, "Start with Windows (waits quietly in the tray)",
+                    plugplay.autostart_enabled() if IS_WINDOWS else app.settings.get("autostart", True),
+                    general("autostart", autostart))
+        self.switch(gen, 1, "Update Tapsquatch by itself (never during a game)",
+                    app.settings.get("auto_update", True), general("auto_update"))
+        self.switch(gen, 2, "Switch to menu controls by itself (learns each game as you play)",
+                    app.settings.get("auto_menus", True), general("auto_menus"))
+        self.switch(gen, 3, "Show PlayStation buttons in game hints, where the game allows",
+                    app.settings.get("game_hints", True), general("game_hints"))
 
         cam = self.card("Camera", "Right stick. Turn it faster or slower, and choose how gentle it is near the centre.")
         self.slider(cam, 0, "Speed", 4, 40, 36, rs.get("sensitivity", 18), lambda v: f"{int(round(v))}",
@@ -1209,6 +1296,24 @@ class App:
         except Exception:  # noqa: BLE001
             self.settings = {}
         self.user_settings = your_settings.load(PROFILE_DIR)
+        for k, v in (("auto_update", True), ("game_hints", True), ("auto_menus", True)):
+            self.settings.setdefault(k, v)
+        if "autostart" not in self.settings:              # first start: plug and play
+            try:
+                plugplay.set_autostart(True)
+            except Exception:  # noqa: BLE001
+                pass
+            self.settings["autostart"] = True
+        self.watchers = {}
+        self._seen_choice = None
+        self.update_ready = None
+        self.pad_hint = None
+        self.prompt_msg = None
+        self._game_info = {}
+        self._games_cache = None
+        self._games_scanning = False
+        self._games_dirty = False
+        self.last_pid = {}
         self.next_sync = time.perf_counter() + 6 * 3600
         threading.Thread(target=self._sync_library, daemon=True).start()
 
@@ -1216,7 +1321,19 @@ class App:
         self.overlay = Overlay(self.root, self.body, self.disp)
         self.pad = self._open_pad()
         self._show_game(None)
-        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        icon_png = os.path.join(ASSETS, "icon.png")
+        self.tray = plugplay.Tray(self.root, icon_png if os.path.isfile(icon_png) else
+                                  os.path.join(ASSETS, "logo-header.png"), self.show_window, self.quit)
+        hidden = "--tray" in sys.argv or self.settings.pop("start_hidden_once", False)
+        if hidden and self.tray.ok:
+            self.root.withdraw()
+        if "--updated" in sys.argv:
+            self.tray.notify(f"Tapsquatch updated to v{APP_VERSION}.")
+        self.save_settings()
+        log(f"Tapsquatch v{APP_VERSION} started; settings: "
+            + ", ".join(f"{k}={self.settings.get(k)}" for k in ("auto_update", "game_hints", "auto_menus", "autostart")))
+        self.root.protocol("WM_DELETE_WINDOW", self.close_window)
+        threading.Thread(target=self._update_loop, daemon=True).start()
         self.root.after(4, self.tick)
 
     # ---------------------------------------------------------------- pieces
@@ -1308,6 +1425,7 @@ class App:
                                    ("Make a profile", self.open_maker, False)):
             self.button(foot, text, cmd, primary).pack(side="left", padx=(0, 10))
         self.link(foot, "Help", self.open_help).pack(side="right")
+        self.link(foot, "Send a log", self.open_logs).pack(side="right", padx=(0, 22))
         self.link(foot, "Report a problem", self.report_problem).pack(side="right", padx=(0, 22))
         self.link(foot, "Game profiles", self.open_profiles).pack(side="right", padx=(0, 22))
 
@@ -1431,6 +1549,11 @@ class App:
             self.title.configure(text="Start a supported game")
             self.sub.configure(text="When its window is in front, its PlayStation layout switches on here.")
             mine = self._my_supported_games()
+            if self.pad_hint:
+                self.sub.configure(text=self.pad_hint, text_color="#b3261e")
+            else:
+                self.sub.configure(text="Press Play, or start a supported game yourself: its PlayStation "
+                                        "layout switches on when its window is in front.", text_color="#4a3b2e")
             self.label(self.table, "Your games with a layout" if mine else "Games in the library", 12,
                        MUTED).grid(row=0, column=0, columnspan=3, sticky="w", padx=10, pady=(12, 4))
             names = mine or sorted({q.get("name", "?") for q in self.profiles.values()})[:14]
@@ -1439,12 +1562,23 @@ class App:
                     row=1, column=0, columnspan=3, sticky="w", padx=10)
             for i, n in enumerate(names, 1):
                 q = next((v for v in self.profiles.values() if v.get("name") == n), {})
-                tag = self.label(self.table, f"{q.get('playstation_version', '')} layout".strip(), 12, MUTED)
-                self.label(self.table, n, 14, bold=True).grid(row=i * 2 - 1 + 1, column=0, columnspan=2,
-                                                              sticky="w", padx=10, pady=9)
-                tag.grid(row=i * 2, column=2, sticky="e", padx=10)
+                checked = layout_checked(q)
+                tags = ctk.CTkFrame(self.table, fg_color="transparent")
+                ctk.CTkLabel(tags, text="Checked" if checked else "Untested", font=self.font(11, bold=True),
+                             text_color="#f3e8cd" if checked else "#5a4a38",
+                             fg_color="#2e4a3b" if checked else "#e6d6b2", corner_radius=6, height=22
+                             ).pack(side="left", padx=(0, 8))
+                ps = q.get("playstation_version", "")
+                if ps:
+                    self.label(tags, f"{ps} layout", 12, MUTED).pack(side="left")
+                self.label(self.table, n, 14, bold=True).grid(row=i, column=0, sticky="w", padx=10, pady=9)
+                tags.grid(row=i, column=1, sticky="w")
+                if n in self._game_info and self._game_info[n][0]:
+                    b = self.button(self.table, "Play", lambda n=n: self.play(n), primary=True)
+                    b.configure(height=30, width=76)
+                    b.grid(row=i, column=2, sticky="e", padx=10)
                 ctk.CTkFrame(self.table, fg_color="#e2d2ad", height=1, corner_radius=0).grid(
-                    row=i * 2, column=0, columnspan=3, sticky="sew")
+                    row=i, column=0, columnspan=3, sticky="sew")
             return
         if not self.heads.winfo_ismapped():
             self.heads.pack(fill="x", padx=32, after=self.sub)
@@ -1453,8 +1587,18 @@ class App:
         ps = p.get("playstation_version", "PlayStation")
         speed = " Push the left stick further to move faster." if \
             p.get("left_stick", {}).get("analog_speed", {}).get("enabled") else ""
-        self.sub.configure(text=f"{ps} layout.{speed}")
+        self.sub.configure(text=f"{ps} layout.{speed}", text_color="#4a3b2e")
         r = 0
+        fb = ctk.CTkFrame(self.table, fg_color="transparent")
+        fb.grid(row=r, column=0, columnspan=3, sticky="ew", padx=10, pady=(10, 6))
+        if layout_checked(p):
+            self.label(fb, "Checked layout.", 13, MUTED).pack(side="left", padx=(0, 14))
+        else:
+            self.label(fb, "Untested layout: how is it playing?", 13, "#4a3b2e", bold=True).pack(side="left",
+                                                                                              padx=(0, 14))
+            self.link(fb, "Works well", self.works_well).pack(side="left", padx=(0, 14))
+        self.link(fb, "Something's wrong", self.report_problem).pack(side="left")
+        r += 1
         for btn in BUTTON_NAMES:
             m = p.get("buttons", {}).get(btn)
             if not m or (as_list(m.get("key")) in ([], ["NONE"]) and (report or {}).get(btn) != "missing"):
@@ -1540,8 +1684,29 @@ class App:
         except Exception:  # noqa: BLE001
             self.lib_status = "Library: offline, using saved layouts."
         self._steam_games = None      # look again now the library may have grown
+        self._games_cache = None
 
     def _my_supported_games(self):
+        """Your installed games that have a layout. Worked out in the background (it can take
+        a few seconds on a big Steam library), so the controller never waits for it."""
+        if self._games_cache is None and not self._games_scanning:
+            self._games_scanning = True
+            threading.Thread(target=self._scan_games, daemon=True).start()
+        return self._games_cache or []
+
+    def _scan_games(self):
+        t0 = time.perf_counter()
+        try:
+            found = self._scan_games_now()
+        except Exception as e:  # noqa: BLE001
+            log(f"game scan failed: {e}")
+            found = []
+        self._games_cache = found
+        self._games_scanning = False
+        self._games_dirty = True
+        log(f"found {len(found)} installed games with a layout in {time.perf_counter() - t0:.1f}s")
+
+    def _scan_games_now(self):
         if self._steam_games is None:
             try:
                 self._steam_games = installed_steam_games(steam_libraries)
@@ -1553,6 +1718,7 @@ class App:
         for g in self._steam_games:
             if g["appid"] in ids:
                 names.add(ids[g["appid"]])
+                self._game_info[ids[g["appid"]]] = (g["appid"], g["folder"])
                 continue
             if not os.path.isdir(g["folder"]):
                 continue
@@ -1560,6 +1726,7 @@ class App:
             for name, ex in exes.items():
                 if here & set(ex):
                     names.add(name)
+                    self._game_info[name] = (g["appid"], g["folder"])
         return sorted(names)
 
     def open_help(self):
@@ -1572,7 +1739,14 @@ class App:
             js = pygame.joystick.Joystick(i)
             js.init()
             pad = Pad(js, self.layouts)
-            self.status.configure(text=f"{pad.name.replace(' Wireless Controller', '')} connected", text_color="#4a3b2e")
+            log(f"controller: '{pad.name}' read as {pad.layout_name}: {js.get_numbuttons()} buttons, "
+                f"{js.get_numhats()} hats, {js.get_numaxes()} axes")
+            self.pad_hint = plugplay.steam_input_hint(pad.name)
+            if self.pad_hint:
+                self.status.configure(text="Steam is changing your controller: see the note", text_color="#b3261e")
+            else:
+                self.status.configure(text=f"{pad.name.replace(' Wireless Controller', '')} connected",
+                                      text_color="#4a3b2e")
             return pad
         self.status.configure(text="No controller found. Plug in or pair your DualSense.", text_color=MUTED)
         return None
@@ -1606,16 +1780,24 @@ class App:
                     self._stop_mapper()
                     self.active_exe = exe
                     if exe in self.profiles and self.pad:
+                        t0 = time.perf_counter()
                         resolved, report = resolve_profile(self.profiles[exe], FOREGROUND_PATH[0])
                         resolved, report = your_settings.apply(resolved, report, self.user_settings)
                         self.current = resolved
-                        self.mapper = Mapper(resolved, self.out, menu=self.menu_memory.get(exe))
+                        fresh = self.last_pid.get(exe) != FOREGROUND_PID[0]      # just started: intro videos
+                        self.last_pid[exe] = FOREGROUND_PID[0]
+                        self.mapper = Mapper(resolved, self.out,
+                                             menu=None if fresh else self.menu_memory.get(exe))
+                        log(f"game in front: {exe} ({FOREGROUND_PATH[0]}) fresh={fresh} "
+                            f"menu controls={self.mapper.menu} keys read in {time.perf_counter() - t0:.2f}s "
+                            f"({resolved.get('_bindings_found', 0)} key settings found)")
                         self.mapper_exe = exe
                         self._show_game(resolved, report)
                         self.overlay.set_profile(resolved, self.mapper.menu)
-                        if self.profiles[exe].get("prompts") == "auto":
+                        if self.settings.get("game_hints", True):
                             threading.Thread(target=self._auto_prompts, daemon=True,
                                              args=(self.profiles[exe], FOREGROUND_PATH[0])).start()
+                        self.pad.light(MENU_LIGHT if self.mapper.menu else GAME_LIGHT)
                         if self.mapper.menu:
                             self.overlay.flash("Menu controls: sticks move the pointer, Cross selects", now, 2.5)
 
@@ -1624,42 +1806,81 @@ class App:
                 if self.mapper:
                     was_menu = self.mapper.menu
                     self.mapper.update(self.state, self.sticks, dt, now)
+                    auto = False
+                    if self.mapper.menu_on and self.settings.get("auto_menus", True):
+                        w = self._watcher(self.mapper_exe)
+                        if self.mapper.chosen_at is not None and self.mapper.chosen_at != self._seen_choice:
+                            self._seen_choice = self.mapper.chosen_at
+                            w.chosen(now)
+                        want = w.update(now, self.mapper.menu)
+                        if want is not None:
+                            self.mapper.set_menu(want, now, auto=True)
+                            auto = True
                     if self.mapper.menu != was_menu:
-                        self.overlay.flash("Menu controls" if self.mapper.menu else "Game controls", now)
+                        self.overlay.flash(("Menu controls" if self.mapper.menu else "Game controls")
+                                           + (" (switched automatically)" if auto else ""), now)
+                        self.pad.rumble()
+                        self.pad.light(MENU_LIGHT if self.mapper.menu else GAME_LIGHT)
                     self.overlay.set_profile(self.mapper.p, self.mapper.menu)
-                    self.overlay.show(self.state.get(self.mapper.p.get("overlay_button", "ps"), False))
+                    ps_down = self.state.get(self.mapper.p.get("overlay_button", "ps"), False)
+                    if ps_down and not self.overlay.visible:
+                        log("PS held: showing the button list", once_key="ps")
+                    self.overlay.show(ps_down)
             if getattr(self, "prompt_msg", None):
                 self.overlay.flash(self.prompt_msg, now, 7)
                 self.prompt_msg = None
+            if self.update_ready and self.mapper is None:   # never in the middle of a game
+                ver, path = self.update_ready
+                self.update_ready = None
+                self._install_update(ver, path)
             self.overlay.tick(now)
             self.out.tick(now)
 
-            if self.mapper is None and getattr(self, "_shown_status", None) != self.lib_status:
+            if self.mapper is None and (getattr(self, "_shown_status", None) != self.lib_status or self._games_dirty):
                 self._shown_status = self.lib_status
+                self._games_dirty = False
                 self._show_game(None)
             if now >= self.next_ui:
                 self.next_ui = now + 0.05
                 self._draw_spots()
                 self._update_tags()
         except Exception as e:  # noqa: BLE001
+            import traceback
+            log("PROBLEM in main loop: " + traceback.format_exc().strip().replace("\n", " | "), once_key=str(e))
             self.status.configure(text=f"Problem: {e}", text_color="#b3261e")
         self.root.after(4, self.tick)
 
-    def _auto_prompts(self, profile, exe_path):
-        """Keep the game's own button hints in PlayStation buttons (backed up, undo with Tapsquatch Prompts)."""
+    def _auto_prompts(self, profile, exe_path=None, folder=None, quiet=False):
+        """
+        Keep the game's own button hints in PlayStation buttons (backed up,
+        undo with Tapsquatch Prompts). Games with a checked hint list get every
+        change; others get only the safe one, the game's list of key names.
+        """
         try:
             import prompts_patcher
             from bindings import game_root_from_exe
-            n = prompts_patcher.apply_quiet(profile, game_root_from_exe(exe_path))
-            if n:
+            root = folder or game_root_from_exe(exe_path)
+            files = prompts_patcher.text_files(root, profile) if root else []
+            n = prompts_patcher.apply_quiet(profile, root, keys_only=profile.get("prompts") != "auto")
+            log(f"button hints for {profile.get('name')}: game folder {root}, {len(files)} text files "
+                f"({', '.join(sorted({os.path.relpath(os.path.dirname(f), root) for f in files})) or 'none'}), "
+                f"{n} changed")
+            if n and not quiet:
                 self.prompt_msg = "Button hints switched to PlayStation buttons. Restart the game to see them all."
         except Exception as e:  # noqa: BLE001
-            self.prompt_msg = f"Couldn't update the game's button hints: {e}"
+            log(f"button hints for {profile.get('name')} FAILED: {e!r}")
+            if not quiet:
+                self.prompt_msg = f"Couldn't update the game's button hints: {e}"
 
     def _stop_mapper(self):
         self.current = None
         if self.mapper and getattr(self, "mapper_exe", None):
             self.menu_memory[self.mapper_exe] = self.mapper.menu   # same controls when you come back
+            w = self.watchers.get(self.mapper_exe)
+            if w:
+                os.makedirs(os.path.join(APP_DIR, "logs"), exist_ok=True)
+                w.save_log(os.path.join(APP_DIR, "logs", f"menus-{slug_name(self.mapper_exe)}.csv"))
+                self.save_settings()
         if self.mapper:
             self.mapper.stop()
             self.mapper = None
@@ -1671,8 +1892,92 @@ class App:
     def quit(self):
         try:
             self._stop_mapper()
+            self.save_settings()
+            self.tray.stop()
         finally:
             self.root.destroy()
+
+    # ------------------------------------------------------- plug and play
+    def save_settings(self):
+        try:
+            with open(os.path.join(APP_DIR, "settings.json"), "w", encoding="utf-8") as f:
+                json.dump(self.settings, f, indent=1)
+        except OSError:
+            pass
+
+    def close_window(self):
+        """Closing the window keeps Tapsquatch running in the tray (games keep working)."""
+        if not self.tray.ok:
+            self.quit()
+            return
+        self.root.withdraw()
+        if not self.settings.get("told_about_tray"):
+            self.settings["told_about_tray"] = True
+            self.save_settings()
+            self.tray.notify("Tapsquatch is still running, so your games keep their controls. "
+                             "Right-click this icon to open it or quit.")
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.lift()
+        try:
+            self.root.focus_force()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _watcher(self, exe):
+        if exe not in self.watchers:
+            store = self.settings.setdefault("menu_rules", {}).setdefault(exe, {})
+            self.watchers[exe] = plugplay.MenuWatcher(store)
+        return self.watchers[exe]
+
+    def _update_loop(self):
+        time.sleep(20)                                     # let the game you're starting start first
+        while True:
+            if self.settings.get("auto_update", True) and getattr(sys, "frozen", False):
+                try:
+                    found = plugplay.check_for_update(APP_VERSION)
+                    if found:
+                        self.update_ready = (found[0], plugplay.download_update(*found))
+                except Exception:  # noqa: BLE001
+                    pass                                  # offline: try again later
+            time.sleep(6 * 3600)
+
+    def _install_update(self, ver, path):
+        self.status.configure(text=f"Updating to v{ver}...", text_color="#4a3b2e")
+        self.tray.notify(f"Updating Tapsquatch to v{ver}. It starts again by itself.")
+        if self.root.state() == "withdrawn":
+            self.settings["start_hidden_once"] = True     # come back in the tray, as it was
+        self.save_settings()
+        try:
+            plugplay.run_installer(path)
+        except Exception as e:  # noqa: BLE001
+            self.status.configure(text=f"Couldn't update: {e}", text_color="#b3261e")
+            return
+        self.root.after(300, self.quit)
+
+    def play(self, name):
+        """Get the game ready (button hints) and start it through Steam."""
+        appid, folder = self._game_info.get(name, (None, None))
+        profile = next((v for v in self.profiles.values() if v.get("name") == name), None)
+
+        def go():
+            if profile and folder and self.settings.get("game_hints", True):
+                self._auto_prompts(profile, folder=folder, quiet=True)
+            if appid and IS_WINDOWS:
+                os.startfile(f"steam://rungameid/{appid}")
+        threading.Thread(target=go, daemon=True).start()
+
+    def open_logs(self):
+        folder = os.path.join(APP_DIR, "logs")
+        os.makedirs(folder, exist_ok=True)
+        log("log folder opened")
+        if IS_WINDOWS:
+            os.startfile(folder)
+
+    def works_well(self):
+        if self.current:
+            webbrowser.open(library.works_url(self.current))
 
     def run(self):
         self.root.mainloop()

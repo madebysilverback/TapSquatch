@@ -78,6 +78,16 @@ def report_url(profile, button_hint=""):
     return f"{ISSUES_URL}?{q}"
 
 
+def works_url(profile):
+    """A ready-filled GitHub post for 'this game plays well'."""
+    pid = profile.get("id") or os.path.splitext(os.path.basename(profile.get("_file", "")))[0]
+    body = (f"profile: {pid}\ngame: {profile.get('name', '')}\n"
+            f"profile version: {profile.get('updated', 'local')}\n\nAnything worth knowing? (optional)\n")
+    q = urllib.parse.urlencode({"template": "works-well.md", "labels": "works-well",
+                                "title": f"Works well: {profile.get('name', 'game')}", "body": body})
+    return f"{ISSUES_URL}?{q}"
+
+
 def share_url(profile):
     """A ready-filled GitHub post that offers a profile to the library."""
     text = json.dumps(profile, indent=1)

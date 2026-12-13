@@ -21,6 +21,10 @@ Software used (under their own licences)
 - SDL - zlib licence
 - CustomTkinter - MIT licence
 - Pillow - MIT-CMU licence
+- pystray (tray icon) - GNU Lesser General Public License 3.0
+  Source: https://github.com/moses-palmer/pystray
+  You may replace this library in the same way as pygame-ce above.
+- six - MIT licence
 - PyInstaller (build tool) and Inno Setup (installer)
 
 Fonts

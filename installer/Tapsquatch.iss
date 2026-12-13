@@ -2,7 +2,7 @@
 ; Built automatically by GitHub Actions (.github/workflows/build-installer.yml)
 
 #ifndef AppVersion
-  #define AppVersion "0.9.5"
+  #define AppVersion "0.9.5.1"
 #endif
 
 [Setup]
@@ -40,6 +40,7 @@ Source: "..\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\controller.png"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\logo-header.png"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\controller-small.png"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "..\assets\icon.png"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\fonts\*.ttf"; DestDir: "{app}\fonts"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\controller_layout.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\profiles\*.json"; DestDir: "{app}\profiles"; Flags: ignoreversion skipifsourcedoesntexist
@@ -56,8 +57,15 @@ Name: "{group}\Read me"; Filename: "{app}\README.txt"
 Name: "{group}\Credits and licences"; Filename: "{app}\THIRD-PARTY-NOTICES.txt"
 Name: "{userdesktop}\Tapsquatch"; Filename: "{app}\Tapsquatch.exe"; Tasks: desktopicon
 
+[Registry]
+; Tapsquatch adds itself to "start with Windows" (it can be turned off in Settings).
+; This only makes sure uninstalling removes it again.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Tapsquatch"; Flags: uninsdeletevalue dontcreatekey
+
 [Run]
 Filename: "{app}\Tapsquatch.exe"; Description: "Start Tapsquatch now"; Flags: postinstall nowait skipifsilent
+; after an automatic update (a silent install) start it again by itself
+Filename: "{app}\Tapsquatch.exe"; Parameters: "--updated"; Flags: nowait skipifnotsilent
 
 [UninstallRun]
 ; Put the games' original keyboard prompts back before removing the app.

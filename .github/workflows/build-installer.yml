@@ -23,7 +23,7 @@ jobs:
 
       - name: Build the programs
         run: |
-          pyinstaller --onefile --windowed --icon icon.ico --collect-data customtkinter --name Tapsquatch tapsquatch.py
+          pyinstaller --onefile --windowed --icon icon.ico --collect-data customtkinter --hidden-import pystray._win32 --name Tapsquatch tapsquatch.py
           pyinstaller --onefile --console --icon icon.ico --name "Tapsquatch Prompts" prompts_patcher.py
           pyinstaller --onefile --console --icon icon.ico --name "Tapsquatch Profile Maker" profile_maker.py
 
