@@ -793,7 +793,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.5.5"
+APP_VERSION = "0.9.5.6"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -1180,7 +1180,9 @@ class SettingsWindow:
                     app.settings.get("auto_menus", True), general("auto_menus"))
         self.switch(gen, 3, "Show PlayStation buttons in game hints, where the game allows",
                     app.settings.get("game_hints", True), general("game_hints"))
-        self.switch(gen, 4, "Play old full-screen games in a borderless window (lets the PS list show)",
+        self.switch(gen, 5, "Let the PS list show over old DirectX 8 games (adds a small graphics helper)",
+                    app.settings.get("overlay_helper", True), general("overlay_helper", app.set_overlay_helper))
+        self.switch(gen, 4, "Experimental: play old full-screen games in a borderless window",
                     app.settings.get("borderless", False), general("borderless", app.set_borderless))
 
         cam = self.card("Camera", "Right stick. Turn it faster or slower, and choose how gentle it is near the centre.")
@@ -1328,7 +1330,8 @@ class App:
         except Exception:  # noqa: BLE001
             self.settings = {}
         self.user_settings = your_settings.load(PROFILE_DIR)
-        for k, v in (("auto_update", True), ("game_hints", True), ("auto_menus", True), ("borderless", False)):
+        for k, v in (("auto_update", True), ("game_hints", True), ("auto_menus", True), ("borderless", False),
+                     ("overlay_helper", True)):
             self.settings.setdefault(k, v)
         if "autostart" not in self.settings:              # first start: plug and play
             try:
@@ -1959,6 +1962,15 @@ class App:
                 if k:
                     self.resolved_cache.pop(next((e for e, q in self.profiles.items() if q is profile), None), None)
             n = prompts_patcher.apply_quiet(profile, root, keys_only=profile.get("prompts") != "auto")
+            if game_closed and root and profile.get("graphics_addon") == "d3d8to9" \
+                    and not os.path.isfile(prompts_patcher.auto_off_path(profile)):
+                for d in plugplay.find_exe_dirs(root, profile.get("exe", [])):
+                    if self.settings.get("overlay_helper", True):
+                        result = plugplay.add_d3d8to9(d)
+                        if result != "already":
+                            log(f"graphics helper for {profile.get('name')} in {d}: {result}")
+                    else:
+                        plugplay.remove_d3d8to9(d)
             if root and self.settings.get("borderless", False) and profile.get("borderless", True):
                 self._window_settings(profile, root, change=game_closed)
             if k:
@@ -1994,6 +2006,20 @@ class App:
                 log(f"{profile.get('name')}: set to start in a {size[0]}x{size[1]} window ({os.path.basename(ini)})")
             if re.search(r"^StartupFullscreen\s*=\s*False", text, re.M | re.I):
                 self.borderless_roots.add(os.path.normcase(root))
+
+    def set_overlay_helper(self, on):
+        """Off: take the graphics helper out of games now (if closed). On: it's added when they're next closed."""
+        running = {os.path.normcase(r) for _, r in self.running_games.values() if r}
+        for name, (appid, folder) in self._game_info.items():
+            prof = next((v for v in self.profiles.values() if v.get("name") == name), None)
+            if not prof or prof.get("graphics_addon") != "d3d8to9" or not folder:
+                continue
+            if os.path.normcase(folder) in running:
+                continue
+            if on:
+                self._auto_prompts(prof, folder=folder, quiet=True, game_closed=True)
+            else:
+                log(f"graphics helper removed from {name}: {plugplay.remove_d3d8to9(folder)}")
 
     def set_borderless(self, on, only_ours=False):
         """Turning the borderless window off puts those games back to full screen (while they're closed).

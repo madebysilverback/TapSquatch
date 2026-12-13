@@ -25,6 +25,10 @@ Software used (under their own licences)
   Source: https://github.com/moses-palmer/pystray
   You may replace this library in the same way as pygame-ce above.
 - six - MIT licence
+- d3d8to9 by Patrick Mours (crosire) - BSD 2-Clause licence, full text in
+  addons\d3d8to9\LICENSE.md. Source: https://github.com/crosire/d3d8to9
+  Added only to old DirectX 8 games whose layout asks for it, so the button
+  list can show over them. Tapsquatch Prompts, option 3, removes it.
 - PyInstaller (build tool) and Inno Setup (installer)
 
 Fonts

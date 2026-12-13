@@ -309,6 +309,87 @@ def make_borderless(hwnd):
 
 
 # =========================================================================
+# d3d8to9: old DirectX 8 games -> DirectX 9, so Windows can draw over them
+# =========================================================================
+
+ADDON_MARK = "tapsquatch-d3d8to9.txt"
+
+
+def addon_source():
+    base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(base, "addons", "d3d8to9", "d3d8.dll")
+    return path if os.path.isfile(path) else None
+
+
+def directx9_runtime_present():
+    """d3d8to9 needs Microsoft's d3dx9_43.dll (32-bit copy for 32-bit games)."""
+    win = os.environ.get("SystemRoot", r"C:\Windows")
+    for folder in ("SysWOW64", "System32"):
+        if os.path.isfile(os.path.join(win, folder, "d3dx9_43.dll")):
+            return True
+    return False
+
+
+def find_exe_dirs(folder, exe_names):
+    """Folders inside the game folder that hold one of the game's programs."""
+    names = {e.lower() for e in exe_names}
+    out = []
+    if not folder or not os.path.isdir(folder):
+        return out
+    base = os.path.abspath(folder).rstrip("\\/").count(os.sep)
+    for d, dirs, files in os.walk(folder):
+        if os.path.abspath(d).count(os.sep) - base >= 3:
+            dirs[:] = []
+        if any(f.lower() in names for f in files):
+            out.append(d)
+    return out
+
+
+def add_d3d8to9(exe_dir):
+    """'added', 'updated', 'already', 'theirs' (another d3d8.dll: left alone), 'no-runtime' or 'missing'."""
+    import shutil
+    src = addon_source()
+    if not src:
+        return "missing"
+    if not directx9_runtime_present():
+        return "no-runtime"
+    target = os.path.join(exe_dir, "d3d8.dll")
+    mark = os.path.join(exe_dir, ADDON_MARK)
+    if os.path.isfile(target) and not os.path.isfile(mark):
+        return "theirs"                         # the player's own graphics fix: never replaced
+    if os.path.isfile(target):
+        with open(target, "rb") as a, open(src, "rb") as b:
+            if a.read() == b.read():
+                return "already"
+        shutil.copy2(src, target)
+        return "updated"
+    shutil.copy2(src, target)
+    with open(mark, "w", encoding="utf-8") as f:
+        f.write("d3d8.dll in this folder was added by Tapsquatch (d3d8to9, BSD 2-Clause, by crosire)\n"
+                "so its button list can show over this game. Tapsquatch Prompts, option 3, removes it.\n")
+    return "added"
+
+
+def remove_d3d8to9(folder):
+    """Removes our d3d8.dll wherever we added one in this game folder. Returns how many."""
+    n = 0
+    if not folder or not os.path.isdir(folder):
+        return n
+    base = os.path.abspath(folder).rstrip("\\/").count(os.sep)
+    for d, dirs, files in os.walk(folder):
+        if os.path.abspath(d).count(os.sep) - base >= 3:
+            dirs[:] = []
+        if ADDON_MARK in files:
+            for fn in ("d3d8.dll", ADDON_MARK):
+                try:
+                    os.remove(os.path.join(d, fn))
+                except OSError:
+                    pass
+            n += 1
+    return n
+
+
+# =========================================================================
 # Menu detection
 # =========================================================================
 

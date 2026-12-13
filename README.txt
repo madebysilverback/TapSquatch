@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.5.5  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.5.6  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 
@@ -42,7 +42,14 @@ PLAYING
 Analog speed: like on PS2, push the left stick further to move faster.
 
 THE PS BUTTON
-- Hold PS while playing: the button list for the game.
+- Hold PS while playing: the button list for the game. Old DirectX 8 games
+  like Pandora Tomorrow draw over everything in full screen, so for those
+  Tapsquatch adds a small free graphics helper (d3d8to9) to the game's
+  folder while the game is closed. It lets Windows show the list on top.
+  It needs Microsoft's DirectX runtime, which most gaming PCs already have
+  (if not: search "DirectX End-User Runtime" on microsoft.com). Your own
+  graphics fixes are never replaced. Turn it off in Settings; Tapsquatch
+  Prompts, option 3, removes it.
 - A quick press of PS: Windows opens the Xbox Game Bar. If you'd rather it
   didn't, turn off "Open Xbox Game Bar using this button on a controller"
   in Windows Settings > Gaming > Xbox Game Bar.

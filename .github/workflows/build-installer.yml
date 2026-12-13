@@ -38,6 +38,14 @@ jobs:
           }
           Invoke-WebRequest "https://github.com/google/fonts/raw/main/ofl/exo2/Exo2%5Bwght%5D.ttf" -OutFile "fonts/Exo2.ttf"
 
+      - name: Download d3d8to9 (lets the button list show over old DirectX 8 games)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force addons\d3d8to9 | Out-Null
+          Invoke-WebRequest "https://github.com/crosire/d3d8to9/releases/latest/download/d3d8.dll" -OutFile addons\d3d8to9\d3d8.dll
+          Invoke-WebRequest "https://raw.githubusercontent.com/crosire/d3d8to9/main/LICENSE.md" -OutFile addons\d3d8to9\LICENSE.md
+          if ((Get-Item addons\d3d8to9\d3d8.dll).Length -lt 50000) { throw "d3d8to9 download looks wrong" }
+
       - name: Build the installer
         shell: pwsh
         run: |

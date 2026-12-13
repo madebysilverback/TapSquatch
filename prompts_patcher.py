@@ -544,6 +544,12 @@ def restore(profile, game_dir):
         open(auto_off_path(profile), "w").close()     # and stop the app re-applying them
     except OSError:
         pass
+    try:
+        import plugplay
+        if plugplay.remove_d3d8to9(game_dir):
+            print("Removed the graphics helper (d3d8.dll) Tapsquatch had added.")
+    except Exception:  # noqa: BLE001
+        pass
     if not os.path.isdir(root):
         print("No backups found - the game's files were never changed.")
         return

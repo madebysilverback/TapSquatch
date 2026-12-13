@@ -2,7 +2,7 @@
 ; Built automatically by GitHub Actions (.github/workflows/build-installer.yml)
 
 #ifndef AppVersion
-  #define AppVersion "0.9.5.5"
+  #define AppVersion "0.9.5.6"
 #endif
 
 [Setup]
@@ -47,6 +47,7 @@ Source: "..\profiles\*.json"; DestDir: "{app}\profiles"; Flags: ignoreversion sk
 Source: "..\profiles\library\*.json"; DestDir: "{app}\profiles\library"; Flags: ignoreversion
 Source: "..\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\addons\d3d8to9\*"; DestDir: "{app}\addons\d3d8to9"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\Tapsquatch"; Filename: "{app}\Tapsquatch.exe"
