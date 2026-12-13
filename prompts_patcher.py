@@ -91,26 +91,54 @@ def as_list(v):
 # ------------------------------------------------------------------ rules
 
 def build_rules(profile, game_dir=None):
-    """List of (game spelling, PlayStation label, risky?)."""
+    """
+    (rules, key_to_label, fixed).
+      rules        - (game spelling, PlayStation label, risky?, our key)
+      key_to_label - our key name -> label, for EVERY key the player's copy
+                     binds to an action that's on the controller (Space and
+                     Enter both interact -> both become Cross)
+      fixed        - the profile's own exact text swaps, e.g. Xbox button
+                     names in help text: [(find, replace)]
+    """
     labels = dict(BUTTON_LABELS)
     labels.update(profile.get("prompt_labels", {}))
-    key_to_label = {}
     binds = []
     if game_dir:
         from bindings import read_bindings
         binds = read_bindings(game_dir)
-    from bindings import find_key
-    for btn, m in profile.get("buttons", {}).items():
-        keys = as_list(m.get("key")) or as_list(find_key(m.get("commands", []), binds)) \
-            or as_list(m.get("default_key"))
-        if len(keys) == 1 and keys[0] not in ("NONE", "WHEEL_UP", "WHEEL_DOWN"):
-            key_to_label.setdefault(keys[0], labels.get(btn, btn))
+    from bindings import find_key, _norm
+    key_to_label = {}
+
+    def first_word(cmd):
+        return _norm(re.split(r"[\s|;,]+", cmd.strip())[0]) if cmd.strip() else ""
+
+    def add(entry, label):
+        keys = set(as_list(entry.get("key")))
+        cmds = {_norm(c) for c in entry.get("commands", []) if c}
+        for b in binds:                      # every key the player bound to this action
+            if cmds and (_norm(b["command"]) in cmds or first_word(b["command"]) in cmds):
+                keys.add(b["key"])
+        if not keys:
+            keys = set(as_list(find_key(entry.get("commands", []), binds)) or as_list(entry.get("default_key")))
+        for k in sorted(keys):
+            if k and k != "NONE":
+                key_to_label.setdefault(k, label)
+    buttons = profile.get("buttons", {})
+    for btn in BUTTON_LABELS:                # main buttons first, so they win over layers
+        m = buttons.get(btn)
+        if m and m.get("action"):
+            add(m, labels.get(btn, btn))
+    for btn in BUTTON_LABELS:
+        lay = (buttons.get(btn) or {}).get("layer") or {}
+        for b2 in BUTTON_LABELS:
+            m2 = lay.get("buttons", {}).get(b2)
+            if m2 and m2.get("action") and m2.get("commands"):   # a game action, not a raw key
+                add(m2, f"{labels.get(btn, btn)} + {labels.get(b2, b2)}")
     ls = profile.get("left_stick", {})
     if ls.get("mode") == "keys":
         for d, word in (("up", "Up"), ("down", "Down"), ("left", "Left"), ("right", "Right")):
-            for k in as_list(ls.get(d)) or as_list(find_key(ls.get(f"{d}_commands", []), binds)) \
-                    or as_list(ls.get(f"{d}_default")):
-                key_to_label.setdefault(k, f"Left Stick {word}")
+            add({"key": ls.get(d), "commands": ls.get(f"{d}_commands", []),
+                 "default_key": ls.get(f"{d}_default")}, f"Left Stick {word}")
     rules = []
     for key, label in key_to_label.items():
         aliases = KEY_ALIASES.get(key, [])
@@ -120,16 +148,22 @@ def build_rules(profile, game_dir=None):
             risky = len(a) <= 1 or a in RISKY
             rules.append((a, label, risky, key))
     rules.sort(key=lambda r: -len(r[0]))   # longest first: "Left Shift" before "Shift"
-    return rules, key_to_label
+    fixed = [(f, r) for f, r in profile.get("prompt_text", []) if f]
+    fixed.sort(key=lambda fr: -len(fr[0]))
+    return rules, key_to_label, fixed
 
 
-def patch_value(text, rules):
+def patch_value(text, rules, fixed=()):
     # Labels go in as placeholders first so a new label is never changed again.
     placed = []
 
     def tok(label):
         placed.append(label)
         return f"\x01{len(placed) - 1}\x02"
+
+    for find, repl in fixed:                 # the profile's own exact swaps go first
+        if find in text:
+            text = text.replace(find, tok(repl))
 
     for alias, label_text, risky, _ in rules:
         label = tok(label_text)
@@ -149,23 +183,33 @@ def patch_value(text, rules):
     return re.sub("\x01(\\d+)\x02", lambda m: placed[int(m.group(1))], text)
 
 
-def patch_line(line, rules, key_to_label):
+def patch_line(line, rules, key_to_label, fixed=(), section=""):
     """Returns the changed line (or the same line)."""
     body = line.rstrip("\r\n")
     ending = line[len(body):]
     if "=" not in body or body.lstrip().startswith((";", "[")):
         return line
     k, v = body.split("=", 1)
-    # Key-name tables, e.g.  Space=Space   or   IK_Space="Space"
+    # Key-name tables, e.g.  IK_NumPad1=KP 1  (Unreal games show these names
+    # wherever a prompt names your key for an action)
     name = k.strip()
     if name.upper().startswith("IK_"):
-        name = name[3:]
+        from bindings import our_key
+        ours = our_key(name)
+        if ours in key_to_label:
+            quoted = v.strip().startswith('"')
+            q = '"' if quoted else ""
+            return f"{k}={q}{key_to_label[ours]}{q}{ending}"
+        return line
     vclean = v.strip().strip('"')
-    for alias, label, _, key in rules:
+    in_key_section = re.search(r"key|input|bind|control", section, re.I)
+    for alias, label, _, key in (rules if in_key_section else []):
+        # "Space=Space" only counts as a key name inside a section about keys;
+        # elsewhere it's usually a menu button's caption ("Delete=Delete")
         if name.lower() in (alias.lower(), key.lower()) and vclean.lower() == alias.lower():
             quoted = v.strip().startswith('"')
             return f'{k}={chr(34) if quoted else ""}{label}{chr(34) if quoted else ""}{ending}'
-    new_v = patch_value(v, rules)
+    new_v = patch_value(v, rules, fixed)
     return f"{k}={new_v}{ending}"
 
 
@@ -270,7 +314,7 @@ def hide_user(path):
 # ------------------------------------------------------------------ actions
 
 def compute_changes(profile, game_dir):
-    rules, key_to_label = build_rules(profile, game_dir)
+    rules, key_to_label, fixed = build_rules(profile, game_dir)
     changes = []   # (path, source_path, new_text, enc, bom, [(lineno, old, new)])
     for path in text_files(game_dir, profile):
         bpath = backup_path(profile, game_dir, path)
@@ -278,8 +322,12 @@ def compute_changes(profile, game_dir):
         text, enc, bom = read_text(source)
         lines = text.splitlines(keepends=True)
         diffs, out = [], []
+        section = ""
         for i, line in enumerate(lines, 1):
-            new = patch_line(line, rules, key_to_label)
+            st = line.strip()
+            if st.startswith("[") and "]" in st:
+                section = st[1:st.index("]")]
+            new = patch_line(line, rules, key_to_label, fixed, section)
             if new != line:
                 diffs.append((i, line.strip(), new.strip()))
             out.append(new)
@@ -341,7 +389,7 @@ def restore(profile, game_dir):
 
 
 def report(profile, game_dir):
-    rules, key_to_label = build_rules(profile, game_dir)
+    rules, key_to_label, fixed = build_rules(profile, game_dir)
     out_path = os.path.join(APP_DIR, "prompt_scan_report.txt")
     lines = [f"Tapsquatch prompt scan report - {profile['name']}",
              f"Game folder: {hide_user(game_dir)}", ""]

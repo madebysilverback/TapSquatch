@@ -507,6 +507,7 @@ class Mapper:
         self.sector, self.sector_since = None, 0.0
         self.no_switch = set()      # buttons pressed with PS: no menu switch on release
         self.speed_hold = False     # True while a menu button is down
+        self.layer_menu = set()     # layer buttons that open a menu screen when let go
         if self.speed_on and not self.menu:
             self.zero_speed()       # (in menus the wheel would scroll lists: wait until we're back)
 
@@ -558,11 +559,14 @@ class Mapper:
             return
         layer = self._layer()
         if layer and name in layer.get("buttons", {}):
-            keys = as_list(layer["buttons"][name].get("key"))
+            entry = layer["buttons"][name]
+            keys = as_list(entry.get("key"))
             for k in keys:
                 self.out.press(k)
             self.sent[name] = keys
             self.layer_used = True
+            if entry.get("menu") in ("toggle", "enter"):
+                self.layer_menu.add(name)              # e.g. quickload: a loading screen follows
             return
         m = buttons.get(name)
         if not m:
@@ -597,6 +601,9 @@ class Mapper:
         # switch between game and menu controls on release, so the key itself is finished
         if name in self.no_switch:
             self.no_switch.discard(name)
+        elif name in self.layer_menu:
+            self.layer_menu.discard(name)
+            self.set_menu(True, now)
         elif self.menu:
             mm = self.menu_buttons.get(name) or {}
             if mm.get("leave") or (name not in self.menu_buttons and m.get("menu") in ("toggle", "leave")):
@@ -755,7 +762,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.3"
+APP_VERSION = "0.9.4"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
