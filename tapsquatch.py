@@ -1174,6 +1174,8 @@ class SettingsWindow:
                     app.settings.get("auto_menus", True), general("auto_menus"))
         self.switch(gen, 3, "Show PlayStation buttons in game hints, where the game allows",
                     app.settings.get("game_hints", True), general("game_hints"))
+        self.switch(gen, 4, "Play old full-screen games in a borderless window (lets the PS list show)",
+                    app.settings.get("borderless", True), general("borderless"))
 
         cam = self.card("Camera", "Right stick. Turn it faster or slower, and choose how gentle it is near the centre.")
         self.slider(cam, 0, "Speed", 4, 40, 36, rs.get("sensitivity", 18), lambda v: f"{int(round(v))}",
@@ -1320,7 +1322,7 @@ class App:
         except Exception:  # noqa: BLE001
             self.settings = {}
         self.user_settings = your_settings.load(PROFILE_DIR)
-        for k, v in (("auto_update", True), ("game_hints", True), ("auto_menus", True)):
+        for k, v in (("auto_update", True), ("game_hints", True), ("auto_menus", True), ("borderless", True)):
             self.settings.setdefault(k, v)
         if "autostart" not in self.settings:              # first start: plug and play
             try:
@@ -1340,6 +1342,8 @@ class App:
         self.last_pid = {}
         self.resolved_cache = {}   # game -> (process id, layouts stamp, resolved layout, report)
         self.running_games = {}    # game exe -> (process id, game folder), to tidy up after it closes
+        self.borderless_roots = set()   # game folders set to start in a window (we take the border off)
+        self.next_border_check = 0.0
         self.next_closed_check = 0.0
         self.next_sync = time.perf_counter() + 6 * 3600
         threading.Thread(target=self._sync_library, daemon=True).start()
@@ -1875,6 +1879,17 @@ class App:
             if getattr(self, "prompt_msg", None):
                 self.overlay.flash(self.prompt_msg, now, 7)
                 self.prompt_msg = None
+            if self.mapper and now >= self.next_border_check and self.settings.get("borderless", True):
+                self.next_border_check = now + 1.0
+                gexe = getattr(self, "mapper_exe", None)
+                groot = self.running_games.get(gexe, (None, None))[1]
+                if groot and os.path.normcase(groot) in self.borderless_roots:
+                    if plugplay.make_borderless(user32.GetForegroundWindow()):
+                        log(f"{gexe}: border removed, window fills the screen", once_key="border-" + gexe)
+                        try:
+                            plugplay.sharp_on_scaled_screens(FOREGROUND_PATH[0])
+                        except Exception:  # noqa: BLE001
+                            pass
             if now >= self.next_closed_check:
                 self.next_closed_check = now + 3
                 for gexe, (gpid, groot) in list(self.running_games.items()):
@@ -1923,6 +1938,8 @@ class App:
                 if k:
                     self.resolved_cache.pop(next((e for e, q in self.profiles.items() if q is profile), None), None)
             n = prompts_patcher.apply_quiet(profile, root, keys_only=profile.get("prompts") != "auto")
+            if root and self.settings.get("borderless", True) and profile.get("borderless", True):
+                self._window_settings(profile, root, change=game_closed)
             if k:
                 log(f"moved actions off keys the game can't name in {k} settings file(s)")
             log(f"button hints for {profile.get('name')}: game folder {root}, {len(files)} text files "
@@ -1934,6 +1951,28 @@ class App:
             log(f"button hints for {profile.get('name')} FAILED: {e!r}")
             if not quiet:
                 self.prompt_msg = f"Couldn't update the game's button hints: {e}"
+
+    def _window_settings(self, profile, root, change):
+        """Old full-screen Unreal games: start them in a window (we then take the border off), so the
+        button list can show over them. Only changes files while the game is closed."""
+        import prompts_patcher
+        if os.path.isfile(prompts_patcher.auto_off_path(profile)):
+            return                                    # the player chose Restore: leave the game as it was
+        size = plugplay.screen_pixels()
+        for ini in plugplay.find_display_inis(root):
+            text, enc, bom = prompts_patcher.read_text(ini)
+            new = plugplay.windowed_ini_text(text, *size) if (change and size) else None
+            if new:
+                bpath = prompts_patcher.backup_path(profile, root, ini)
+                if not os.path.isfile(bpath):
+                    os.makedirs(os.path.dirname(bpath), exist_ok=True)
+                    import shutil
+                    shutil.copy2(ini, bpath)
+                prompts_patcher.write_text(ini, new, enc, bom)
+                text = new
+                log(f"{profile.get('name')}: set to start in a {size[0]}x{size[1]} window ({os.path.basename(ini)})")
+            if re.search(r"^StartupFullscreen\s*=\s*False", text, re.M | re.I):
+                self.borderless_roots.add(os.path.normcase(root))
 
     def _stop_mapper(self):
         self.current = None

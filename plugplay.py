@@ -30,6 +30,13 @@ if IS_WINDOWS:
     import ctypes
     from ctypes import wintypes
     user32 = ctypes.windll.user32
+    user32.MonitorFromWindow.restype = wintypes.HANDLE
+    user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.GetDC.restype = wintypes.HANDLE
+    user32.GetDC.argtypes = [wintypes.HWND]
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HANDLE]
+    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    user32.GetForegroundWindow.restype = wintypes.HWND
 
     class _CURSORINFO(ctypes.Structure):
         _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
@@ -180,6 +187,119 @@ def steam_input_hint(pad_name):
                 "some buttons won't work here. In Steam: right-click the game, Properties, "
                 "Controller, and choose 'Disable Steam Input'.")
     return None
+
+
+# =========================================================================
+# Borderless window (so the button list can show over old full-screen games)
+# =========================================================================
+
+def find_display_inis(game_dir):
+    """Unreal-engine screen settings: an .ini (not *User.ini) with [WinDrv.WindowsClient] StartupFullscreen."""
+    out = []
+    if not game_dir or not os.path.isdir(game_dir):
+        return out
+    base = os.path.abspath(game_dir).rstrip("\\/").count(os.sep)
+    for d, dirs, files in os.walk(game_dir):
+        depth = os.path.abspath(d).count(os.sep) - base
+        if depth >= 2:
+            dirs[:] = []
+        if "localization" in d.lower():       # language master copies, not the ones the game reads
+            continue
+        for fn in files:
+            low = fn.lower()
+            if low.endswith(".ini") and not low.endswith("user.ini"):
+                path = os.path.join(d, fn)
+                try:
+                    if os.path.getsize(path) > 300_000:
+                        continue
+                    with open(path, "rb") as f:
+                        raw = f.read().decode("latin-1").replace("\x00", "")
+                except OSError:
+                    continue
+                if "[WinDrv.WindowsClient]" in raw and "StartupFullscreen" in raw:
+                    out.append(path)
+    return out
+
+
+def windowed_ini_text(text, width, height):
+    """The same settings text, set to start in a window of width x height. None if already so."""
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, l in enumerate(lines) if l.strip().lower() == "[windrv.windowsclient]"), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    want = {"startupfullscreen": "False", "windowedviewportx": str(width), "windowedviewporty": str(height)}
+    names = {"startupfullscreen": "StartupFullscreen", "windowedviewportx": "WindowedViewportX",
+             "windowedviewporty": "WindowedViewportY"}
+    eol = "\r\n" if "\r\n" in text else "\n"
+    seen, new = set(), list(lines)
+    for i in range(start + 1, end):
+        if "=" in lines[i]:
+            k = lines[i].split("=", 1)[0].strip().lower()
+            if k in want:
+                seen.add(k)
+                ending = lines[i][len(lines[i].rstrip("\r\n")):] or eol
+                new[i] = f"{lines[i].split('=', 1)[0]}={want[k]}{ending}"
+    extra = [f"{names[k]}={v}{eol}" for k, v in want.items() if k not in seen]
+    new[start + 1:start + 1] = extra
+    return None if new == lines else "".join(new)
+
+
+def screen_pixels():
+    """The main screen's real size in pixels (ignores display scaling)."""
+    if not IS_WINDOWS:
+        return None
+    gdi32 = ctypes.windll.gdi32
+    hdc = user32.GetDC(0)
+    try:
+        gdi32.GetDeviceCaps.argtypes = [wintypes.HANDLE, ctypes.c_int]
+        return gdi32.GetDeviceCaps(hdc, 118), gdi32.GetDeviceCaps(hdc, 117)   # DESKTOPHORZRES / VERTRES
+    finally:
+        user32.ReleaseDC(0, hdc)
+
+
+def sharp_on_scaled_screens(exe_path):
+    """Windows' 'Override high DPI scaling: Application' for an old game, so it isn't blurry."""
+    if not IS_WINDOWS or not exe_path:
+        return
+    import winreg
+    key = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as k:
+        try:
+            current = winreg.QueryValueEx(k, exe_path)[0]
+        except OSError:
+            current = ""
+        if "HIGHDPIAWARE" not in current:
+            flags = " ".join(x for x in ["~", current.replace("~", "").strip(), "HIGHDPIAWARE"] if x).strip()
+            winreg.SetValueEx(k, exe_path, 0, winreg.REG_SZ, flags)
+
+
+def make_borderless(hwnd):
+    """Strip the window's frame and fill its screen. Returns True if it changed anything."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    GWL_STYLE = -16
+    style = user32.GetWindowLongW(hwnd, GWL_STYLE) & 0xFFFFFFFF
+    frame = 0x00C00000 | 0x00040000            # caption | sizing border
+    mon = user32.MonitorFromWindow(hwnd, 2)
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(MONITORINFO)
+    if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+        return False
+    r = mi.rcMonitor
+    win = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(win))
+    covers = (win.left, win.top, win.right, win.bottom) == (r.left, r.top, r.right, r.bottom)
+    if not (style & frame) and covers:
+        return False                            # already borderless and full size
+    user32.SetWindowLongW(hwnd, GWL_STYLE, ctypes.c_long((style & ~frame) & 0xFFFFFFFF).value)
+    user32.SetWindowPos(hwnd, 0, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                        0x0020 | 0x0040 | 0x0200)   # FRAMECHANGED | SHOWWINDOW | NOOWNERZORDER
+    return True
 
 
 # =========================================================================
