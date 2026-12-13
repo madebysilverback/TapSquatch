@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.5.2  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.5.3  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 
@@ -53,7 +53,11 @@ NEW IN 0.9.5.1
   learned a game (it watches the mouse pointer while you play).
 - Play buttons for your installed games, and "Checked" / "Untested" labels.
   On an untested game, tell us "Works well" or "Something's wrong".
-- PlayStation buttons in the game's own hints for more games.
+- PlayStation buttons in the game's own hints for more games. Some old
+  games can't show a name for number keys or F keys (1-0, F1-F12), so in
+  Pandora Tomorrow those actions move to other keys (e.g. the OPSAT from
+  F1 to Num 5). The controller is unaffected; on the keyboard, see the
+  game's controls menu. Tapsquatch Prompts, option 3, puts it all back.
 - Lightbar: orange in game, blue when menu controls are on.
 - "Send a log" (bottom of the window) opens the folder with a log file.
   If something doesn't work, send that file to tapsquatch@madebysilverback.com.

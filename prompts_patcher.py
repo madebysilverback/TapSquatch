@@ -401,6 +401,105 @@ def auto_off_path(profile):
     return os.path.join(BACKUP_DIR, slug(profile["name"]) + ".no-auto")
 
 
+# ------------------------------------------------------------------ key settings
+
+# Keys most Unreal games can name on screen (they're in the game's key-name list).
+# Spare ones are used for actions that only had a key the game can't name (1-0, F1-F12).
+SPARE_KEYS = ["NumPad5", "NumPad6", "NumPad7", "NumPad8", "NumPad9", "NumPad2", "NumPad3",
+              "Insert", "Home", "Backspace"]
+
+
+def _named_keys(game_dir, profile):
+    """Unreal key names the game has a display name for (IK_<name> in its text files)."""
+    names = set()
+    for path in text_files(game_dir, profile):
+        try:
+            text = read_text(path)[0]
+        except Exception:  # noqa: BLE001
+            continue
+        names.update(m.group(1).lower() for m in re.finditer(r"^IK_(\w+)=", text, re.M))
+    return names
+
+
+def _input_inis(game_dir):
+    out = []
+    base = os.path.abspath(game_dir).rstrip("\\/").count(os.sep)
+    for d, dirs, fns in os.walk(game_dir):
+        if os.path.abspath(d).count(os.sep) - base >= 3:
+            dirs[:] = []
+        for fn in fns:
+            if fn.lower().endswith("user.ini"):
+                out.append(os.path.join(d, fn))
+    return out
+
+
+def fix_unnamed_keys(profile, game_dir):
+    """
+    Unreal games print keys like 2 or F1 raw because they aren't in the
+    key-name list. For every action on the controller that uses such a key:
+      - if the action also has a named key, the raw one is freed
+        (2=NightVision goes, Delete=NightVision stays: hints say D-pad Left)
+      - otherwise the action moves to a spare named key (F1=OPSAT -> NumPad5)
+    Changes the player's key settings file (backed up first). Only call it
+    while the game is closed: the game may save that file when it quits.
+    Returns the number of files changed.
+    """
+    named = _named_keys(game_dir, profile)
+    if not named:
+        return 0
+    from bindings import _norm
+    wanted = set()
+    for m in profile.get("buttons", {}).values():
+        entries = [m] + list((m.get("layer") or {}).get("buttons", {}).values())
+        for e in entries:
+            wanted.update(_norm(c) for c in e.get("commands", []) if c)
+    changed = 0
+    for ini in _input_inis(game_dir):
+        text, enc, bom = read_text(ini)
+        lines = text.splitlines(keepends=True)
+        start = next((i for i, l in enumerate(lines) if l.strip().lower() == "[engine.input]"), None)
+        if start is None:
+            continue
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+        binds = {}                                    # command -> [(line no, key)]
+        empty = {}
+        for i in range(start + 1, end):
+            body = lines[i].strip()
+            if "=" not in body or body.startswith((";", "Aliases")):
+                continue
+            k, v = body.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if not v:
+                empty[k.lower()] = i
+                continue
+            binds.setdefault(_norm(v), []).append((i, k))
+        new = list(lines)
+        for cmd, keys in binds.items():
+            if cmd not in wanted:
+                continue
+            raw = [(i, k) for i, k in keys if k.lower() not in named]
+            if not raw:
+                continue
+            if len(raw) == len(keys):                 # no named key at all: give it a spare one
+                spare = next((s for s in SPARE_KEYS if s.lower() in named and s.lower() in empty), None)
+                if not spare:
+                    continue
+                i = empty.pop(spare.lower())
+                ending = lines[i][len(lines[i].rstrip("\r\n")):]
+                new[i] = f"{lines[i].split('=', 1)[0]}={lines[raw[0][0]].split('=', 1)[1].strip()}{ending}"
+            for i, k in raw:
+                ending = lines[i][len(lines[i].rstrip("\r\n")):]
+                new[i] = f"{lines[i].split('=', 1)[0]}={ending}"
+        if new != lines:
+            bpath = backup_path(profile, game_dir, ini)
+            if not os.path.isfile(bpath):
+                os.makedirs(os.path.dirname(bpath), exist_ok=True)
+                shutil.copy2(ini, bpath)
+            write_text(ini, "".join(new), enc, bom)
+            changed += 1
+    return changed
+
+
 def _looks_patched(text):
     return any(f"{o}{lab}{c}" in text or f"={lab}" in text
                for lab in ("Cross", "Square", "Triangle", "Circle") for o, c in (("(", ")"),))

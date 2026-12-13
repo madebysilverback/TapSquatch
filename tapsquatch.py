@@ -787,7 +787,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.5.2"
+APP_VERSION = "0.9.5.3"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -988,6 +988,19 @@ def key_label(k):
     if k.startswith("NUMPAD") and k[6:].isdigit():
         return f"Num {k[6:]}"
     return k.replace("_", " ").title() if len(k) > 1 else k
+
+
+def process_alive(pid):
+    if not IS_WINDOWS or not pid:
+        return False
+    h = kernel32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return False
+    try:
+        code = wintypes.DWORD()
+        return bool(kernel32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259   # still running
+    finally:
+        kernel32.CloseHandle(h)
 
 
 _LOG_SEEN = {}
@@ -1316,6 +1329,8 @@ class App:
         self._games_dirty = False
         self.last_pid = {}
         self.resolved_cache = {}   # game -> (process id, layouts stamp, resolved layout, report)
+        self.running_games = {}    # game exe -> (process id, game folder), to tidy up after it closes
+        self.next_closed_check = 0.0
         self.next_sync = time.perf_counter() + 6 * 3600
         threading.Thread(target=self._sync_library, daemon=True).start()
 
@@ -1705,6 +1720,15 @@ class App:
             found = []
         self._games_cache = found
         self._games_scanning = False
+        if self.settings.get("game_hints", True) and not getattr(self, "_prepared", False):
+            self._prepared = True                     # once per start: get installed games' hints ready
+            for name in found:
+                prof = next((v for v in self.profiles.values() if v.get("name") == name), None)
+                appid, folder = self._game_info.get(name, (None, None))
+                if prof and folder and prof.get("prompts") == "auto" and \
+                        not any(g[1] and os.path.normcase(g[1]) == os.path.normcase(folder)
+                                for g in self.running_games.values()):
+                    self._auto_prompts(prof, folder=folder, quiet=True, game_closed=True)
         self._games_dirty = True
         log(f"found {len(found)} installed games with a layout in {time.perf_counter() - t0:.1f}s")
 
@@ -1792,6 +1816,8 @@ class App:
                             self.resolved_cache[exe] = (FOREGROUND_PID[0], self.stamp, resolved, report)
                         self.current = resolved
                         fresh = self.last_pid.get(exe) != FOREGROUND_PID[0]      # just started: intro videos
+                        from bindings import game_root_from_exe
+                        self.running_games[exe] = (FOREGROUND_PID[0], game_root_from_exe(FOREGROUND_PATH[0]))
                         self.last_pid[exe] = FOREGROUND_PID[0]
                         self.mapper = Mapper(resolved, self.out,
                                              menu=None if fresh else self.menu_memory.get(exe))
@@ -1836,6 +1862,16 @@ class App:
             if getattr(self, "prompt_msg", None):
                 self.overlay.flash(self.prompt_msg, now, 7)
                 self.prompt_msg = None
+            if now >= self.next_closed_check:
+                self.next_closed_check = now + 3
+                for gexe, (gpid, groot) in list(self.running_games.items()):
+                    if not process_alive(gpid):          # the game has closed: safe to tidy its key settings
+                        del self.running_games[gexe]
+                        prof = self.profiles.get(gexe)
+                        if prof and groot and self.settings.get("game_hints", True):
+                            threading.Thread(target=self._auto_prompts, daemon=True,
+                                             kwargs=dict(profile=prof, folder=groot, quiet=True,
+                                                         game_closed=True)).start()
             if self.update_ready and self.mapper is None:   # never in the middle of a game
                 ver, path = self.update_ready
                 self.update_ready = None
@@ -1857,7 +1893,7 @@ class App:
             self.status.configure(text=f"Problem: {e}", text_color="#b3261e")
         self.root.after(4, self.tick)
 
-    def _auto_prompts(self, profile, exe_path=None, folder=None, quiet=False):
+    def _auto_prompts(self, profile, exe_path=None, folder=None, quiet=False, game_closed=False):
         """
         Keep the game's own button hints in PlayStation buttons (backed up,
         undo with Tapsquatch Prompts). Games with a checked hint list get every
@@ -1868,7 +1904,14 @@ class App:
             from bindings import game_root_from_exe
             root = folder or game_root_from_exe(exe_path)
             files = prompts_patcher.text_files(root, profile) if root else []
+            k = 0
+            if game_closed and profile.get("prompts") == "auto" and root:
+                k = prompts_patcher.fix_unnamed_keys(profile, root)   # 2 / F1 can't be named on screen
+                if k:
+                    self.resolved_cache.pop(next((e for e, q in self.profiles.items() if q is profile), None), None)
             n = prompts_patcher.apply_quiet(profile, root, keys_only=profile.get("prompts") != "auto")
+            if k:
+                log(f"moved actions off keys the game can't name in {k} settings file(s)")
             log(f"button hints for {profile.get('name')}: game folder {root}, {len(files)} text files "
                 f"({', '.join(sorted({os.path.relpath(os.path.dirname(f), root) for f in files})) or 'none'}), "
                 f"{n} changed")
@@ -1970,7 +2013,7 @@ class App:
 
         def go():
             if profile and folder and self.settings.get("game_hints", True):
-                self._auto_prompts(profile, folder=folder, quiet=True)
+                self._auto_prompts(profile, folder=folder, quiet=True, game_closed=True)
             if appid and IS_WINDOWS:
                 os.startfile(f"steam://rungameid/{appid}")
         threading.Thread(target=go, daemon=True).start()
