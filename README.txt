@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.5.3  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.5.4  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 
@@ -40,6 +40,15 @@ PLAYING
    the game is in a window or borderless window; Alt+Enter switches.)
 
 Analog speed: like on PS2, push the left stick further to move faster.
+
+THE PS BUTTON
+- Hold PS while playing: the button list for the game.
+- A quick press of PS: Windows opens the Xbox Game Bar. If you'd rather it
+  didn't, turn off "Open Xbox Game Bar using this button on a controller"
+  in Windows Settings > Gaming > Xbox Game Bar.
+
+PANDORA TOMORROW: when a level has loaded, press Triangle to continue.
+That starts the level and switches the controller to game controls.
 
 NEW IN 0.9.5.1
 - No more wait when a game starts or when you switch back to it: the

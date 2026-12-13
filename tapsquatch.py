@@ -793,7 +793,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.5.3"
+APP_VERSION = "0.9.5.4"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -946,6 +946,12 @@ class Overlay:
             line(0, r, short(b), act); r += 1
         line(0, r, "Left stick", "Move, push further to go faster"); r += 1
         line(0, r, "Right stick", "Camera"); r += 1
+        tips = list(p.get("tips", [])) + ["Tap PS: Xbox Game Bar (Windows)"]
+        r += 1
+        for tip in tips:
+            tk.Label(self.frame, text=tip, fg="#ebd29a", bg=INK, font=(self.body, 10), anchor="w",
+                     wraplength=420, justify="left").grid(row=r, column=0, columnspan=2, sticky="w", pady=1)
+            r += 1
         for b in BUTTON_NAMES:
             lay = (buttons.get(b) or {}).get("layer")
             if not lay:
@@ -1491,7 +1497,9 @@ class App:
         tips = ctk.CTkFrame(left, fg_color="transparent")
         tips.pack(side="bottom", fill="x", padx=26, pady=(0, 22))
         ctk.CTkFrame(tips, fg_color="#3e5a4a", height=1, corner_radius=0).pack(fill="x", pady=(0, 12))
-        self.label(tips, "Hold PS in game to see the button list.\nPauses when you Alt+Tab away from the game.",
+        self.label(tips, "Hold PS in game to see the button list.\n"
+                         "A quick press of PS opens the Xbox Game Bar (Windows).\n"
+                         "Pauses when you Alt+Tab away from the game.",
                    12, "#b09a7c").pack(fill="x")
 
         # right card: the game and its layout
@@ -1630,6 +1638,10 @@ class App:
             self.link(fb, "Works well", self.works_well).pack(side="left", padx=(0, 14))
         self.link(fb, "Something's wrong", self.report_problem).pack(side="left")
         r += 1
+        for tip in p.get("tips", []):
+            self.label(self.table, "Tip: " + tip, 13, "#4a3b2e", wraplength=560).grid(
+                row=r, column=0, columnspan=3, sticky="w", padx=10, pady=(0, 8))
+            r += 1
         for btn in BUTTON_NAMES:
             m = p.get("buttons", {}).get(btn)
             if not m or (as_list(m.get("key")) in ([], ["NONE"]) and (report or {}).get(btn) != "missing"):
@@ -1845,7 +1857,9 @@ class App:
                             threading.Thread(target=self._auto_prompts, daemon=True,
                                              args=(self.profiles[exe], FOREGROUND_PATH[0])).start()
                         self.pad.light(MENU_LIGHT if self.mapper.menu else GAME_LIGHT)
-                        if self.mapper.menu:
+                        if fresh and resolved.get("tips"):
+                            self.overlay.flash(resolved["tips"][0], now, 6)
+                        elif self.mapper.menu:
                             self.overlay.flash("Menu controls: sticks move the pointer, Cross selects", now, 2.5)
 
             if self.pad:
