@@ -207,7 +207,7 @@ def find_display_inis(game_dir):
             continue
         for fn in files:
             low = fn.lower()
-            if low.endswith(".ini") and not low.endswith("user.ini"):
+            if low.endswith(".ini") and not low.endswith("user.ini") and not low.startswith(("def", "default")):
                 path = os.path.join(d, fn)
                 try:
                     if os.path.getsize(path) > 300_000:

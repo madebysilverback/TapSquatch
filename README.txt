@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.5.4  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.5.5  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 
@@ -68,11 +68,10 @@ NEW IN 0.9.5.1
   F1 to Num 5). The controller is unaffected; on the keyboard, see the
   game's controls menu. Tapsquatch Prompts, option 3, puts it all back.
 - Lightbar: orange in game, blue when menu controls are on.
-- Old full-screen games (Unreal engine, e.g. Pandora Tomorrow) run in a
-  borderless window that fills the screen. It looks the same, but the PS
-  button list can show on top and Alt+Tab is quicker. The first time, the
-  change is made while the game is closed, so start the game twice. Turn
-  it off in Settings; Tapsquatch Prompts, option 3, puts it back.
+- Experimental, off unless you turn it on in Settings: run old full-screen
+  games in a borderless window so the PS button list can show on top.
+  Not for Pandora Tomorrow (the game resets it and opens in small windows).
+  Turning it off puts those games back to full screen.
 - If the controller seems to do nothing in a game, press R1 or any other
   trigger or shoulder button: it switches from menu controls to game controls.
 - "Send a log" (bottom of the window) opens the folder with a log file.

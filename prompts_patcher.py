@@ -422,13 +422,17 @@ def _named_keys(game_dir, profile):
 
 
 def _input_inis(game_dir):
+    """The player's own key settings (e.g. system\\SplinterCell2User.ini): not the game's
+    templates (DefUser.ini, Default*.ini) or spare language copies (Localization\\...)."""
     out = []
     base = os.path.abspath(game_dir).rstrip("\\/").count(os.sep)
     for d, dirs, fns in os.walk(game_dir):
-        if os.path.abspath(d).count(os.sep) - base >= 3:
+        if os.path.abspath(d).count(os.sep) - base >= 2:
             dirs[:] = []
+        dirs[:] = [x for x in dirs if x.lower() not in ("localization", "backups")]
         for fn in fns:
-            if fn.lower().endswith("user.ini"):
+            low = fn.lower()
+            if low.endswith("user.ini") and not low.startswith(("def", "default")):
                 out.append(os.path.join(d, fn))
     return out
 

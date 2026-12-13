@@ -793,7 +793,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.5.4"
+APP_VERSION = "0.9.5.5"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -1336,6 +1336,10 @@ class App:
             except Exception:  # noqa: BLE001
                 pass
             self.settings["autostart"] = True
+        if self.settings.get("borderless_v") != 2:
+            self.settings["borderless_v"] = 2
+            self.settings["borderless"] = False       # not ready: some games fight it (Pandora Tomorrow)
+            self._undo_borderless = True
         self.watchers = {}
         self._seen_choice = None
         self.update_ready = None
@@ -1746,6 +1750,9 @@ class App:
             found = []
         self._games_cache = found
         self._games_scanning = False
+        if getattr(self, "_undo_borderless", False):
+            self._undo_borderless = False
+            self.set_borderless(False, only_ours=True)
         if self.settings.get("game_hints", True) and not getattr(self, "_prepared", False):
             self._prepared = True                     # once per start: get installed games' hints ready
             for name in found:
@@ -1988,8 +1995,9 @@ class App:
             if re.search(r"^StartupFullscreen\s*=\s*False", text, re.M | re.I):
                 self.borderless_roots.add(os.path.normcase(root))
 
-    def set_borderless(self, on):
-        """Turning the borderless window off puts those games back to full screen (while they're closed)."""
+    def set_borderless(self, on, only_ours=False):
+        """Turning the borderless window off puts those games back to full screen (while they're closed).
+        only_ours: just games whose original settings (our backup) were full screen."""
         if on:
             return
         import prompts_patcher
@@ -1999,6 +2007,13 @@ class App:
             if os.path.normcase(root) in running:
                 continue
             for ini in plugplay.find_display_inis(root):
+                if only_ours:
+                    prof = next((v for v in self.profiles.values()
+                                 if self._game_info.get(v.get("name"), (None, None))[1] == root), None)
+                    bpath = prompts_patcher.backup_path(prof, root, ini) if prof else None
+                    if not bpath or not os.path.isfile(bpath) or not re.search(
+                            r"^StartupFullscreen\s*=\s*True", prompts_patcher.read_text(bpath)[0], re.M | re.I):
+                        continue
                 try:
                     text, enc, bom = prompts_patcher.read_text(ini)
                     new = plugplay.fullscreen_ini_text(text)
