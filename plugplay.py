@@ -245,6 +245,12 @@ def windowed_ini_text(text, width, height):
     return None if new == lines else "".join(new)
 
 
+def fullscreen_ini_text(text):
+    """The same settings text, set back to start in full screen. None if already so."""
+    new = __import__("re").sub(r"(?im)^(StartupFullscreen\s*=\s*)False", r"\1True", text)
+    return None if new == text else new
+
+
 def screen_pixels():
     """The main screen's real size in pixels (ignores display scaling)."""
     if not IS_WINDOWS:

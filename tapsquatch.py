@@ -1181,7 +1181,7 @@ class SettingsWindow:
         self.switch(gen, 3, "Show PlayStation buttons in game hints, where the game allows",
                     app.settings.get("game_hints", True), general("game_hints"))
         self.switch(gen, 4, "Play old full-screen games in a borderless window (lets the PS list show)",
-                    app.settings.get("borderless", True), general("borderless"))
+                    app.settings.get("borderless", False), general("borderless", app.set_borderless))
 
         cam = self.card("Camera", "Right stick. Turn it faster or slower, and choose how gentle it is near the centre.")
         self.slider(cam, 0, "Speed", 4, 40, 36, rs.get("sensitivity", 18), lambda v: f"{int(round(v))}",
@@ -1328,7 +1328,7 @@ class App:
         except Exception:  # noqa: BLE001
             self.settings = {}
         self.user_settings = your_settings.load(PROFILE_DIR)
-        for k, v in (("auto_update", True), ("game_hints", True), ("auto_menus", True), ("borderless", True)):
+        for k, v in (("auto_update", True), ("game_hints", True), ("auto_menus", True), ("borderless", False)):
             self.settings.setdefault(k, v)
         if "autostart" not in self.settings:              # first start: plug and play
             try:
@@ -1893,7 +1893,7 @@ class App:
             if getattr(self, "prompt_msg", None):
                 self.overlay.flash(self.prompt_msg, now, 7)
                 self.prompt_msg = None
-            if self.mapper and now >= self.next_border_check and self.settings.get("borderless", True):
+            if self.mapper and now >= self.next_border_check and self.settings.get("borderless", False):
                 self.next_border_check = now + 1.0
                 gexe = getattr(self, "mapper_exe", None)
                 groot = self.running_games.get(gexe, (None, None))[1]
@@ -1952,7 +1952,7 @@ class App:
                 if k:
                     self.resolved_cache.pop(next((e for e, q in self.profiles.items() if q is profile), None), None)
             n = prompts_patcher.apply_quiet(profile, root, keys_only=profile.get("prompts") != "auto")
-            if root and self.settings.get("borderless", True) and profile.get("borderless", True):
+            if root and self.settings.get("borderless", False) and profile.get("borderless", True):
                 self._window_settings(profile, root, change=game_closed)
             if k:
                 log(f"moved actions off keys the game can't name in {k} settings file(s)")
@@ -1987,6 +1987,27 @@ class App:
                 log(f"{profile.get('name')}: set to start in a {size[0]}x{size[1]} window ({os.path.basename(ini)})")
             if re.search(r"^StartupFullscreen\s*=\s*False", text, re.M | re.I):
                 self.borderless_roots.add(os.path.normcase(root))
+
+    def set_borderless(self, on):
+        """Turning the borderless window off puts those games back to full screen (while they're closed)."""
+        if on:
+            return
+        import prompts_patcher
+        folders = {f for _, f in self._game_info.values() if f} | set(self.borderless_roots)
+        running = {os.path.normcase(r) for _, r in self.running_games.values() if r}
+        for root in folders:
+            if os.path.normcase(root) in running:
+                continue
+            for ini in plugplay.find_display_inis(root):
+                try:
+                    text, enc, bom = prompts_patcher.read_text(ini)
+                    new = plugplay.fullscreen_ini_text(text)
+                    if new:
+                        prompts_patcher.write_text(ini, new, enc, bom)
+                        log(f"back to full screen: {ini}")
+                except Exception as e:  # noqa: BLE001
+                    log(f"couldn't put {ini} back to full screen: {e}")
+            self.borderless_roots.discard(os.path.normcase(root))
 
     def _stop_mapper(self):
         self.current = None
