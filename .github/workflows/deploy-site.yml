@@ -25,23 +25,37 @@ jobs:
 
       - name: Storage for key checks (created once)
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          set -e
-          id=$(npx -y wrangler@3 kv namespace list 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); print(next((n['id'] for n in d if n['title'] in ('tapsquatch-keychecks','KEYCHECKS','tapsquatch-KEYCHECKS')), ''))" || true)
-          if [ -z "$id" ]; then
-            out=$(npx -y wrangler@3 kv namespace create tapsquatch-keychecks 2>&1 || true)
-            echo "$out"
-            id=$(echo "$out" | grep -oE '[0-9a-f]{32}' | head -1)
-          fi
-          if [ -z "$id" ]; then
-            echo "::warning::Couldn't create the key-check storage. Add 'Workers KV Storage: Edit' to the Cloudflare token. The website still deploys."
-            printf 'name = "tapsquatch"\npages_build_output_dir = "site"\ncompatibility_date = "2024-09-23"\n' > wrangler.toml
-          else
-            printf 'name = "tapsquatch"\npages_build_output_dir = "site"\ncompatibility_date = "2024-09-23"\n\n[[kv_namespaces]]\nbinding = "KEYCHECKS"\nid = "%s"\n' "$id" > wrangler.toml
-          fi
-          cat wrangler.toml
+          python3 - <<'PY'
+          import json, os, urllib.request
+          api = f"https://api.cloudflare.com/client/v4/accounts/{os.environ['CF_ACCOUNT']}/storage/kv/namespaces"
+          head = {"Authorization": f"Bearer {os.environ['CF_TOKEN']}", "Content-Type": "application/json"}
+          def call(url, data=None):
+              req = urllib.request.Request(url, data=json.dumps(data).encode() if data else None, headers=head,
+                                           method="POST" if data else "GET")
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return json.loads(r.read())
+              except urllib.error.HTTPError as e:
+                  return json.loads(e.read() or b"{}")
+          ns = None
+          found = call(api + "?per_page=100")
+          if found.get("success"):
+              ns = next((n["id"] for n in found.get("result", []) if n.get("title") == "tapsquatch-keychecks"), None)
+              if not ns:
+                  made = call(api, {"title": "tapsquatch-keychecks"})
+                  ns = made.get("result", {}).get("id") if made.get("success") else None
+          toml = 'name = "tapsquatch"\npages_build_output_dir = "site"\ncompatibility_date = "2024-09-23"\n'
+          if ns:
+              toml += f'\n[[kv_namespaces]]\nbinding = "KEYCHECKS"\nid = "{ns}"\n'
+              print("Key-check storage ready.")
+          else:
+              print("::warning::Key-check storage isn't set up: add 'Workers KV Storage: Edit' to the "
+                    "Cloudflare token. The website still deploys; key checks wait until then.")
+          open("wrangler.toml", "w").write(toml)
+          PY
 
       - name: Upload to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
