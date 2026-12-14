@@ -793,7 +793,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.5.6"
+APP_VERSION = "0.9.5.7"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -1180,6 +1180,8 @@ class SettingsWindow:
                     app.settings.get("auto_menus", True), general("auto_menus"))
         self.switch(gen, 3, "Show PlayStation buttons in game hints, where the game allows",
                     app.settings.get("game_hints", True), general("game_hints"))
+        self.switch(gen, 6, "Help confirm game layouts (anonymous key checks, see Privacy on the website)",
+                    bool(app.settings.get("keychecks")), lambda v: app.set_keychecks(v))
         self.switch(gen, 5, "Let the PS list show over old DirectX 8 games (adds a small graphics helper)",
                     app.settings.get("overlay_helper", True), general("overlay_helper", app.set_overlay_helper))
         self.switch(gen, 4, "Experimental: play old full-screen games in a borderless window",
@@ -1333,6 +1335,9 @@ class App:
         for k, v in (("auto_update", True), ("game_hints", True), ("auto_menus", True), ("borderless", False),
                      ("overlay_helper", True)):
             self.settings.setdefault(k, v)
+        if not re.fullmatch(r"[0-9a-f]{32}", str(self.settings.get("install_id", ""))):
+            import uuid
+            self.settings["install_id"] = uuid.uuid4().hex   # random, only to count each PC once
         if "autostart" not in self.settings:              # first start: plug and play
             try:
                 plugplay.set_autostart(True)
@@ -1354,6 +1359,7 @@ class App:
         self._games_dirty = False
         self.last_pid = {}
         self.resolved_cache = {}   # game -> (process id, layouts stamp, resolved layout, report)
+        self.keychecks_sent = set()
         self.running_games = {}    # game exe -> (process id, game folder), to tidy up after it closes
         self.borderless_roots = set()   # game folders set to start in a window (we take the border off)
         self.next_border_check = 0.0
@@ -1600,13 +1606,25 @@ class App:
             else:
                 self.sub.configure(text="Press Play, or start a supported game yourself: its PlayStation "
                                         "layout switches on when its window is in front.", text_color="#4a3b2e")
+            if self.settings.get("keychecks") is None:
+                ask = ctk.CTkFrame(self.table, fg_color="#e6d6b2", corner_radius=12)
+                ask.grid(row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(10, 4))
+                self.label(ask, "Help confirm game layouts?", 14, bold=True).pack(anchor="w", padx=14, pady=(10, 2))
+                self.label(ask, "When you play, Tapsquatch can send an anonymous note saying whether the "
+                                "layout's buttons matched the game's own key settings. Nothing about you or "
+                                "your PC. You can change this in Settings.", 12, "#4a3b2e",
+                           wraplength=520).pack(anchor="w", padx=14)
+                row = ctk.CTkFrame(ask, fg_color="transparent")
+                row.pack(anchor="w", padx=14, pady=(6, 10))
+                self.button(row, "Yes, help", lambda: self.set_keychecks(True), primary=True).pack(side="left")
+                self.link(row, "No thanks", lambda: self.set_keychecks(False)).pack(side="left", padx=14)
             self.label(self.table, "Your games with a layout" if mine else "Games in the library", 12,
-                       MUTED).grid(row=0, column=0, columnspan=3, sticky="w", padx=10, pady=(12, 4))
+                       MUTED).grid(row=1, column=0, columnspan=3, sticky="w", padx=10, pady=(12, 4))
             names = mine or sorted({q.get("name", "?") for q in self.profiles.values()})[:14]
             if not names:
                 self.label(self.table, "None yet. The library downloads when you're online.", 14).grid(
-                    row=1, column=0, columnspan=3, sticky="w", padx=10)
-            for i, n in enumerate(names, 1):
+                    row=2, column=0, columnspan=3, sticky="w", padx=10)
+            for i, n in enumerate(names, 2):
                 q = next((v for v in self.profiles.values() if v.get("name") == n), {})
                 checked = layout_checked(q)
                 tags = ctk.CTkFrame(self.table, fg_color="transparent")
@@ -1850,6 +1868,8 @@ class App:
                             resolved, report = resolve_profile(self.profiles[exe], FOREGROUND_PATH[0])
                             resolved, report = your_settings.apply(resolved, report, self.user_settings)
                             self.resolved_cache[exe] = (FOREGROUND_PID[0], self.stamp, resolved, report)
+                            if self.settings.get("keychecks") is True:
+                                self._send_keycheck(self.profiles[exe], resolved, report)
                         self.current = resolved
                         fresh = self.last_pid.get(exe) != FOREGROUND_PID[0]      # just started: intro videos
                         from bindings import game_root_from_exe
@@ -2152,6 +2172,45 @@ class App:
         log("log folder opened")
         if IS_WINDOWS:
             os.startfile(folder)
+
+    def _send_keycheck(self, profile, resolved, report):
+        """Anonymous: which of a library layout's actions were found in the game's own key settings."""
+        if profile.get("_source") != "library":
+            return                                  # only shared layouts (not your own)
+        pid = profile.get("id") or os.path.splitext(os.path.basename(profile.get("_file", "")))[0]
+        if (pid, profile.get("updated")) in self.keychecks_sent:
+            return
+        self.keychecks_sent.add((pid, profile.get("updated")))
+        named = set()                               # only buttons that name a game action
+        for b, m in profile.get("buttons", {}).items():
+            if m.get("commands"):
+                named.add(b)
+            for b2, m2 in (m.get("layer") or {}).get("buttons", {}).items():
+                if m2.get("commands"):
+                    named.add(f"{b}+{b2}")
+        results = {k: v for k, v in report.items() if k in named and re.fullmatch(r"[a-z0-9_+]{1,32}", k)}
+        body = json.dumps({"profile": pid, "updated": profile.get("updated", ""), "app": APP_VERSION,
+                           "install": self.settings.get("install_id"),
+                           "found": int(resolved.get("_bindings_found", 0)), "results": results}).encode()
+
+        def go():
+            try:
+                import urllib.request
+                req = urllib.request.Request("https://tapsquatch.madebysilverback.com/api/keycheck", data=body,
+                                             headers={"content-type": "application/json",
+                                                      "user-agent": f"Tapsquatch/{APP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    log(f"key check sent for {pid}: {r.status}")
+            except Exception as e:  # noqa: BLE001
+                log(f"key check for {pid} not sent: {e}")
+        threading.Thread(target=go, daemon=True).start()
+
+    def set_keychecks(self, yes):
+        self.settings["keychecks"] = bool(yes)
+        self.save_settings()
+        log(f"key checks: {'yes' if yes else 'no'}")
+        if self.mapper is None:
+            self._show_game(None)
 
     def works_well(self):
         if self.current:

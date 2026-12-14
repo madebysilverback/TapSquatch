@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.5.6  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.5.7  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 
@@ -36,10 +36,22 @@ PLAYING
 2. Start the game from Steam.
 3. When the game window is in front, the right side of Tapsquatch shows
    "Playing now" and the PS2 layout. Alt+Tab away and it pauses itself.
-4. HOLD THE PS BUTTON to see the button list over the game. (Shows when
+4. HOLD HELP CONFIRM LAYOUTS (optional): Tapsquatch asks once whether it may send
+an anonymous note when you play, saying whether the layout's buttons
+matched the game's own key settings. When 2 or more PCs confirm a game,
+its layout is marked as confirmed for everyone. Nothing about you or your
+PC is sent. Change it any time in Settings. Details: Privacy on the website.
+
+THE PS BUTTON to see the button list over the game. (Shows when
    the game is in a window or borderless window; Alt+Enter switches.)
 
 Analog speed: like on PS2, push the left stick further to move faster.
+
+HELP CONFIRM LAYOUTS (optional): Tapsquatch asks once whether it may send
+an anonymous note when you play, saying whether the layout's buttons
+matched the game's own key settings. When 2 or more PCs confirm a game,
+its layout is marked as confirmed for everyone. Nothing about you or your
+PC is sent. Change it any time in Settings. Details: Privacy on the website.
 
 THE PS BUTTON
 - Hold PS while playing: the button list for the game. Old DirectX 8 games

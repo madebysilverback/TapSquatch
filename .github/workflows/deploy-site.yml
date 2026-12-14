@@ -7,7 +7,7 @@ name: Deploy website
 on:
   push:
     branches: [main]
-    paths: ["site/**"]
+    paths: ["site/**", "functions/**", ".github/workflows/deploy-site.yml"]
   workflow_dispatch:        # "Run workflow" button: deploy now
 
 permissions:
@@ -22,6 +22,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+
+      - name: Storage for key checks (created once)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -e
+          id=$(npx -y wrangler@3 kv namespace list 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); print(next((n['id'] for n in d if n['title'] in ('tapsquatch-keychecks','KEYCHECKS','tapsquatch-KEYCHECKS')), ''))" || true)
+          if [ -z "$id" ]; then
+            out=$(npx -y wrangler@3 kv namespace create tapsquatch-keychecks 2>&1 || true)
+            echo "$out"
+            id=$(echo "$out" | grep -oE '[0-9a-f]{32}' | head -1)
+          fi
+          if [ -z "$id" ]; then
+            echo "::warning::Couldn't create the key-check storage. Add 'Workers KV Storage: Edit' to the Cloudflare token. The website still deploys."
+            printf 'name = "tapsquatch"\npages_build_output_dir = "site"\ncompatibility_date = "2024-09-23"\n' > wrangler.toml
+          else
+            printf 'name = "tapsquatch"\npages_build_output_dir = "site"\ncompatibility_date = "2024-09-23"\n\n[[kv_namespaces]]\nbinding = "KEYCHECKS"\nid = "%s"\n' "$id" > wrangler.toml
+          fi
+          cat wrangler.toml
 
       - name: Upload to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
