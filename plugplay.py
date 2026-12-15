@@ -92,11 +92,24 @@ def download_update(version, url, timeout=120):
     return path
 
 
-def run_installer(path):
-    """Installs over this copy with no questions; the installer starts Tapsquatch again."""
-    flags = 0x00000008 | 0x00000200 if IS_WINDOWS else 0     # DETACHED_PROCESS | NEW_PROCESS_GROUP
-    subprocess.Popen([path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
-                      "/TAPSQUATCHUPDATE=1"], creationflags=flags, close_fds=True)
+def run_installer(path, log_path, silent=True):
+    """
+    Installs over this copy and starts Tapsquatch again. A hidden helper waits
+    until this Tapsquatch has fully closed first (a running program can't be
+    replaced), then runs the installer, which writes log_path.
+    """
+    pid = os.getpid()
+    q = lambda s: s.replace("'", "''")                     # PowerShell single-quoted text
+    args = ["/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", f'/LOG="{log_path}"']
+    if silent:
+        args.insert(0, "/VERYSILENT")
+    arglist = ",".join(f"'{q(a)}'" for a in args)
+    script = (f"try {{ Wait-Process -Id {pid} -Timeout 90 -ErrorAction SilentlyContinue }} catch {{}}; "
+              f"Start-Sleep -Milliseconds 1500; "
+              f"Start-Process -FilePath '{q(path)}' -ArgumentList {arglist}")
+    flags = 0x08000000 | 0x00000200 if IS_WINDOWS else 0   # CREATE_NO_WINDOW | NEW_PROCESS_GROUP
+    subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                      "-WindowStyle", "Hidden", "-Command", script], creationflags=flags, close_fds=True)
 
 
 # =========================================================================

@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.5.7  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.5.8  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 

@@ -2,7 +2,7 @@
 ; Built automatically by GitHub Actions (.github/workflows/build-installer.yml)
 
 #ifndef AppVersion
-  #define AppVersion "0.9.5.7"
+  #define AppVersion "0.9.5.8"
 #endif
 
 [Setup]
@@ -20,6 +20,9 @@ DisableProgramGroupPage=yes
 UsePreviousAppDir=no
 UsePreviousGroup=no
 PrivilegesRequired=lowest
+; updates: close a running Tapsquatch rather than give up, and let Tapsquatch restart itself
+CloseApplications=force
+RestartApplications=no
 OutputDir=..\dist-installer
 OutputBaseFilename=Tapsquatch-Setup
 SetupIconFile=..\icon.ico

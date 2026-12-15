@@ -793,7 +793,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.5.7"
+APP_VERSION = "0.9.5.8"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -1379,6 +1379,20 @@ class App:
             self.root.withdraw()
         if "--updated" in sys.argv:
             self.tray.notify(f"Tapsquatch updated to v{APP_VERSION}.")
+        attempt = self.settings.get("update_attempt")
+        if attempt:
+            if plugplay.version_tuple(APP_VERSION) >= plugplay.version_tuple(attempt.get("version", "")):
+                log(f"update to v{APP_VERSION} finished")
+                self.settings.pop("update_attempt", None)
+            else:                                     # the update didn't happen: note why, try again later
+                attempt["failures"] = attempt.get("failures", 0) + 1
+                tail = ""
+                try:
+                    with open(attempt.get("log", ""), encoding="utf-8", errors="ignore") as f:
+                        tail = " | ".join(l.strip() for l in f.readlines()[-6:])
+                except OSError:
+                    tail = "no installer log (the installer didn't start)"
+                log(f"update to v{attempt.get('version')} didn't finish (try {attempt['failures']}): {tail}")
         self.save_settings()
         log(f"Tapsquatch v{APP_VERSION} started; settings: "
             + ", ".join(f"{k}={self.settings.get(k)}" for k in ("auto_update", "game_hints", "auto_menus", "autostart")))
@@ -2142,13 +2156,21 @@ class App:
             time.sleep(6 * 3600)
 
     def _install_update(self, ver, path):
+        tries = self.settings.get("update_attempt", {})
+        failures = tries.get("failures", 0) if tries.get("version") == ver else 0
+        silent = failures < 2                         # after 2 silent failures, show the installer
+        log_path = os.path.join(APP_DIR, "logs", "update-log.txt")
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        self.settings["update_attempt"] = {"version": ver, "from": APP_VERSION, "failures": failures,
+                                           "log": log_path}
+        log(f"installing update v{ver} ({'silently' if silent else 'with the installer window'})")
         self.status.configure(text=f"Updating to v{ver}...", text_color="#4a3b2e")
         self.tray.notify(f"Updating Tapsquatch to v{ver}. It starts again by itself.")
         if self.root.state() == "withdrawn":
             self.settings["start_hidden_once"] = True     # come back in the tray, as it was
         self.save_settings()
         try:
-            plugplay.run_installer(path)
+            plugplay.run_installer(path, log_path, silent=silent)
         except Exception as e:  # noqa: BLE001
             self.status.configure(text=f"Couldn't update: {e}", text_color="#b3261e")
             return
@@ -2222,6 +2244,7 @@ class App:
 
 def main():
     App().run()
+    os._exit(0)          # nothing may keep Tapsquatch running in the background (or the updater can't replace it)
 
 
 if __name__ == "__main__":
