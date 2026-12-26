@@ -71,7 +71,7 @@ body{background-color:#efe3c6;background-image:url("data:image/svg+xml;utf8,<svg
 <input id="g-q" type="search" placeholder="Search games" aria-label="Search games" autocomplete="off"
  style="flex: 1 1 260px; min-width: 0; font: inherit; padding: 12px 16px; border-radius: 10px; border: 2px solid #2e4a3b; background: #f8efda; color: #2b211a">
 <select id="g-f" aria-label="Show" style="font: inherit; padding: 12px 14px; border-radius: 10px; border: 2px solid #2e4a3b; background: #f8efda; color: #2b211a">
-<option value="">All games</option><option value="checked">Checked</option><option value="table">From a controls table</option><option value="ai">Made with AI</option>
+<option value="">All games</option><option value="checked">Checked</option><option value="table">From a controls table</option><option value="ai">Made with AI</option><option value="new">Not checked yet</option>
 </select>
 </div>
 <div id="g-list" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px"></div>
@@ -82,6 +82,7 @@ body{background-color:#efe3c6;background-image:url("data:image/svg+xml;utf8,<svg
 <li style="margin-bottom: 6px"><b>Checked</b>: tested against the game's own files, or fixed by players.</li>
 <li style="margin-bottom: 6px"><b>Controls table</b>: read from a published table of PlayStation and PC controls.</li>
 <li><b>Made with AI</b>: put together by AI from public controls information. Most work straight away, but a button may need a tweak. If one's wrong, use "Report a problem" in the app and it gets fixed for everyone.</li>
+<li style="margin-top: 6px"><b>Not checked yet</b>: written by AI from what it knows about the game, because no public controls page exists. A second AI answer and a robot button test back it up, but no player has tried it yet, so expect some wrong buttons. After you play, the app asks how it went: 2 players agreeing marks it as checked or fixes a button for everyone.</li>
 </ul>
 <p style="margin: 14px 0 0">Game missing? The library grows every day, or you can make your own layout with the Profile Maker in the app.</p>
 </section>
@@ -98,7 +99,7 @@ body{background-color:#efe3c6;background-image:url("data:image/svg+xml;utf8,<svg
     if (s.indexOf("ai") === 0 || s.indexOf("with ai") >= 0) return "ai";
     return "checked";
   }
-  var LABEL = { checked: ["Checked", "#2e4a3b", "#f3e8cd"], table: ["Controls table", "#ebd29a", "#2b211a"], ai: ["Made with AI", "#e6d6b2", "#5a4a38"] };
+  var LABEL = { checked: ["Checked", "#2e4a3b", "#f3e8cd"], table: ["Controls table", "#ebd29a", "#2b211a"], ai: ["Made with AI", "#e6d6b2", "#5a4a38"], "new": ["Not checked yet", "#f8efda; box-shadow: inset 0 0 0 1px #c15f2c", "#9a4519"] };
   function norm(t) { return (t || "").toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]+/g, " ").trim(); }
   function card(g) {
     var el = document.createElement("div"), k = LABEL[g.k];
@@ -127,7 +128,7 @@ body{background-color:#efe3c6;background-image:url("data:image/svg+xml;utf8,<svg
   }
   fetch(URL, { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (data) {
     games = (data.profiles || []).map(function (p) {
-      return { name: p.name || p.id, n: norm(p.name), k: kind(p.status), ps: (p.ps || "").split(/[ ,(]/)[0] };
+      return { name: p.name || p.id, n: norm(p.name), k: p.unchecked ? "new" : kind(p.status), ps: (p.ps || "").split(/[ ,(]/)[0] };
     }).sort(function (a, b) { return a.n < b.n ? -1 : a.n > b.n ? 1 : 0; });
     var d = data.updated ? new Date(data.updated) : null;
     sum.dataset.when = d && !isNaN(d) ? ", updated " + d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) + ". New games are added automatically every day." : ".";

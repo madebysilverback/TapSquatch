@@ -793,7 +793,7 @@ SOURCE_TEXT = {"game": ("From your game", "#2d6a3e"), "default": ("Normal key", 
 
 INK, WHITE, PAPER, LINE = "#2e4a3b", "#f3e8cd", "#e6d6b2", "#d6c49e"
 OFF, CARD = "#efe3c6", "#f8efda"
-APP_VERSION = "0.9.5.8"
+APP_VERSION = "0.9.6"
 MUTED, SOFT, BLUE, CHECK = "#6a5a48", "#c9b593", "#c15f2c", "#8a5a00"
 ASSETS = os.path.join(APP_DIR, "assets")
 FONT_DIR = os.path.join(APP_DIR, "fonts")
@@ -1056,7 +1056,7 @@ class SettingsWindow:
     """Per-game settings: camera speed, stick feel and button changes, saved separately
     from the layout so library updates never wipe them."""
 
-    def __init__(self, app):
+    def __init__(self, app, game=None):
         import copy
         self.app, self.ctk = app, app.ctk
         ctk = self.ctk
@@ -1066,7 +1066,7 @@ class SettingsWindow:
             self.games.setdefault(your_settings.profile_id(q), q)
         if not self.games:
             return
-        start = app.current or next((q for q in self.games.values() if q.get("name") in app._my_supported_games()),
+        start = next((q for q in self.games.values() if game and q.get("name") == game), None) or app.current or next((q for q in self.games.values() if q.get("name") in app._my_supported_games()),
                                     None) or sorted(self.games.values(), key=lambda q: q.get("name", ""))[0]
         self.win = ctk.CTkToplevel(app.root, fg_color=OFF)
         self.win.title("Tapsquatch settings")
@@ -1271,12 +1271,18 @@ class SettingsWindow:
         self.render()
 
     def save(self):
+        changed = self.draft.get("buttons", {}) != self.app.user_settings.get(self.pid, {}).get("buttons", {})
         if self.draft:
             self.app.user_settings[self.pid] = self.draft
         else:
             self.app.user_settings.pop(self.pid, None)
         your_settings.save(PROFILE_DIR, self.app.user_settings)
         self.app.resolved_cache.clear()           # use the new settings next time the game is in front
+        lib = self.app._by_id(self.pid)
+        if lib and changed and self.app._my_fixes(lib):
+            self.app.settings["share_fix"] = self.pid   # offer to share it, on the main window
+            self.app.save_settings()
+            self.app._games_dirty = True
         self.app.status.configure(text="Settings saved. They apply when you go back to the game.")
         self.win.destroy()
 
@@ -1360,6 +1366,7 @@ class App:
         self.last_pid = {}
         self.resolved_cache = {}   # game -> (process id, layouts stamp, resolved layout, report)
         self.keychecks_sent = set()
+        self.played = {}           # game exe -> seconds played with the controller since it started
         self.running_games = {}    # game exe -> (process id, game folder), to tidy up after it closes
         self.borderless_roots = set()   # game folders set to start in a window (we take the border off)
         self.next_border_check = 0.0
@@ -1632,17 +1639,19 @@ class App:
                 row.pack(anchor="w", padx=14, pady=(6, 10))
                 self.button(row, "Yes, help", lambda: self.set_keychecks(True), primary=True).pack(side="left")
                 self.link(row, "No thanks", lambda: self.set_keychecks(False)).pack(side="left", padx=14)
+            if self.settings.get("ask_about") or self.settings.get("share_fix"):
+                self._feedback_card()
             self.label(self.table, "Your games with a layout" if mine else "Games in the library", 12,
-                       MUTED).grid(row=1, column=0, columnspan=3, sticky="w", padx=10, pady=(12, 4))
+                       MUTED).grid(row=2, column=0, columnspan=3, sticky="w", padx=10, pady=(12, 4))
             names = mine or sorted({q.get("name", "?") for q in self.profiles.values()})[:14]
             if not names:
                 self.label(self.table, "None yet. The library downloads when you're online.", 14).grid(
-                    row=2, column=0, columnspan=3, sticky="w", padx=10)
-            for i, n in enumerate(names, 2):
+                    row=3, column=0, columnspan=3, sticky="w", padx=10)
+            for i, n in enumerate(names, 3):
                 q = next((v for v in self.profiles.values() if v.get("name") == n), {})
                 checked = layout_checked(q)
                 tags = ctk.CTkFrame(self.table, fg_color="transparent")
-                ctk.CTkLabel(tags, text="Checked" if checked else "Untested", font=self.font(11, bold=True),
+                ctk.CTkLabel(tags, text="Checked" if checked else "Not checked yet", font=self.font(11, bold=True),
                              text_color="#f3e8cd" if checked else "#5a4a38",
                              fg_color="#2e4a3b" if checked else "#e6d6b2", corner_radius=6, height=22
                              ).pack(side="left", padx=(0, 8))
@@ -1672,10 +1681,11 @@ class App:
         if layout_checked(p):
             self.label(fb, "Checked layout.", 13, MUTED).pack(side="left", padx=(0, 14))
         else:
-            self.label(fb, "Untested layout: how is it playing?", 13, "#4a3b2e", bold=True).pack(side="left",
+            self.label(fb, "Not checked by players yet: how is it playing?", 13, "#4a3b2e", bold=True).pack(side="left",
                                                                                               padx=(0, 14))
             self.link(fb, "Works well", self.works_well).pack(side="left", padx=(0, 14))
-        self.link(fb, "Something's wrong", self.report_problem).pack(side="left")
+        self.link(fb, "Something's wrong", lambda: self._wrong(p) if p.get("_source") == "library"
+                  else self.report_problem()).pack(side="left")
         r += 1
         for tip in p.get("tips", []):
             self.label(self.table, "Tip: " + tip, 13, "#4a3b2e", wraplength=560).grid(
@@ -1738,7 +1748,7 @@ class App:
             subprocess.Popen([sys.executable, os.path.join(APP_DIR, "profile_maker.py")],
                              creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
 
-    def open_settings(self):
+    def open_settings(self, game=None):
         if getattr(self, "settings_win", None) is not None:
             try:
                 if self.settings_win.win.winfo_exists():
@@ -1746,7 +1756,7 @@ class App:
                     return
             except Exception:  # noqa: BLE001
                 pass
-        self.settings_win = SettingsWindow(self)
+        self.settings_win = SettingsWindow(self, game)
 
     def open_profiles(self):
         if IS_WINDOWS:
@@ -1909,6 +1919,7 @@ class App:
             if self.pad:
                 self.state, self.sticks, _ = self.pad.read()
                 if self.mapper:
+                    self.played[self.mapper_exe] = self.played.get(self.mapper_exe, 0) + dt
                     was_menu = self.mapper.menu
                     self.mapper.update(self.state, self.sticks, dt, now)
                     auto = False
@@ -1954,6 +1965,7 @@ class App:
                     if not process_alive(gpid):          # the game has closed: safe to tidy its key settings
                         del self.running_games[gexe]
                         prof = self.profiles.get(gexe)
+                        self._maybe_ask(prof, self.played.pop(gexe, 0))
                         if prof and groot and self.settings.get("game_hints", True):
                             threading.Thread(target=self._auto_prompts, daemon=True,
                                              kwargs=dict(profile=prof, folder=groot, quiet=True,
@@ -2236,7 +2248,106 @@ class App:
 
     def works_well(self):
         if self.current:
-            webbrowser.open(library.works_url(self.current))
+            self._vote(self.current, "good")
+
+    # ------------------------------------------- how did it play? (no account needed)
+    def _version(self, p):
+        return f"{your_settings.profile_id(p)}@{p.get('updated', '')}"
+
+    def _maybe_ask(self, p, seconds):
+        """After a game closes: ask once per layout version how it played."""
+        if not p or p.get("_source") != "library" or layout_checked(p) or seconds < 300:
+            return
+        if self._version(p) in self.settings.get("voted", []):
+            return
+        self.settings["ask_about"] = your_settings.profile_id(p)
+        self.save_settings()
+        self._games_dirty = True                      # redraw the window with the question
+        log(f"asking how {p.get('name')} played ({seconds / 60:.0f} min)")
+        self.tray.notify(f"How did {p.get('name')} play? Open Tapsquatch to tell us with one click.")
+
+    def _by_id(self, pid):
+        return next((q for q in self.profiles.values()
+                     if your_settings.profile_id(q) == pid and q.get("_source") == "library"), None)
+
+    def _feedback_card(self):
+        """The question (or the offer to share a button fix) at the top of the window."""
+        share = self.settings.get("share_fix")
+        p = self._by_id(share or self.settings.get("ask_about"))
+        if not p:                                     # the layout has gone or was replaced: nothing to ask
+            self.settings.pop("share_fix", None)
+            self.settings.pop("ask_about", None)
+            return
+        name = p.get("name", "the game")
+        card = self.ctk.CTkFrame(self.table, fg_color="#e6d6b2", corner_radius=12)
+        card.grid(row=1, column=0, columnspan=3, sticky="ew", padx=10, pady=(10, 4))
+        row = self.ctk.CTkFrame(card, fg_color="transparent")
+        if share:
+            fixes = self._my_fixes(p)
+            if not fixes:
+                self.settings.pop("share_fix", None)
+                card.destroy()
+                return
+            what = ", ".join(f"{PRETTY[b].split(' (')[0]} = {key_label(k)}" for b, k in fixes.items())
+            title, text = f"Share your {name} fix?", (
+                f"You changed: {what}. When 2 players make the same change, it's fixed for everyone. "
+                "It's sent anonymously.")
+            self.button(row, "Share my fix", lambda: self._vote(p, "fix", fixes), primary=True).pack(side="left")
+            self.link(row, "Keep it to myself", lambda: self._no_answer(p)).pack(side="left", padx=14)
+        else:
+            title, text = f"How did {name} play?", (
+                "This layout hasn't been checked by players yet. Your answer is sent anonymously, "
+                "and 2 players saying it works marks it as checked for everyone.")
+            self.button(row, "Everything worked", lambda: self._vote(p, "good"), primary=True).pack(side="left")
+            self.button(row, "Some buttons were wrong", lambda: self._wrong(p)).pack(side="left", padx=10)
+            self.link(row, "Don't ask", lambda: self._no_answer(p)).pack(side="left", padx=8)
+        self.label(card, title, 14, bold=True).pack(anchor="w", padx=14, pady=(10, 2))
+        self.label(card, text, 12, "#4a3b2e", wraplength=520).pack(anchor="w", padx=14)
+        row.pack(anchor="w", padx=14, pady=(6, 10))
+
+    def _my_fixes(self, p):
+        """Buttons where the player chose a different key from the layout's."""
+        mine = self.user_settings.get(your_settings.profile_id(p), {}).get("buttons", {})
+        return {b: k for b, k in mine.items() if b != "ps" and b in p.get("buttons", {})
+                and k != p["buttons"][b].get("default_key")}
+
+    def _wrong(self, p):
+        self._vote(p, "bad")
+        self.open_settings(p.get("name"))
+        self.status.configure(text="Change the wrong buttons, press Save, and you can share the fix.")
+
+    def _no_answer(self, p):
+        self._answered(p)
+        self._show_game(None)
+
+    def _answered(self, p):
+        v = self._version(p)
+        self.settings["voted"] = ([x for x in self.settings.get("voted", []) if x != v] + [v])[-500:]
+        self.settings.pop("ask_about", None)
+        self.settings.pop("share_fix", None)
+        self.save_settings()
+
+    def _vote(self, p, vote, fixes=None):
+        """Send the player's answer (only ever after they press a button saying so)."""
+        pid = your_settings.profile_id(p)
+        body = json.dumps({"profile": pid, "updated": p.get("updated", ""), "app": APP_VERSION,
+                           "install": self.settings.get("install_id"), "vote": vote, "fixes": fixes or {}}).encode()
+
+        def go():
+            try:
+                import urllib.request
+                req = urllib.request.Request("https://tapsquatch.madebysilverback.com/api/vote", data=body,
+                                             headers={"content-type": "application/json",
+                                                      "user-agent": f"Tapsquatch/{APP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    log(f"answer sent for {pid}: {vote} ({resp.status})")
+            except Exception as e:  # noqa: BLE001
+                log(f"answer for {pid} not sent: {e}")
+        threading.Thread(target=go, daemon=True).start()
+        self._answered(p)
+        self.status.configure(text="Thank you! That helps every player.")
+        if self.mapper is None:
+            self._show_game(None)
 
     def run(self):
         self.root.mainloop()

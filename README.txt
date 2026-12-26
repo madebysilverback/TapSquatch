@@ -1,4 +1,4 @@
-Tapsquatch - beta v0.9.5.8  (formerly called ControlBridge)
+Tapsquatch - beta v0.9.6  (formerly called ControlBridge)
 Made by Silverback
 ==============================
 
@@ -36,13 +36,7 @@ PLAYING
 2. Start the game from Steam.
 3. When the game window is in front, the right side of Tapsquatch shows
    "Playing now" and the PS2 layout. Alt+Tab away and it pauses itself.
-4. HOLD HELP CONFIRM LAYOUTS (optional): Tapsquatch asks once whether it may send
-an anonymous note when you play, saying whether the layout's buttons
-matched the game's own key settings. When 2 or more PCs confirm a game,
-its layout is marked as confirmed for everyone. Nothing about you or your
-PC is sent. Change it any time in Settings. Details: Privacy on the website.
-
-THE PS BUTTON to see the button list over the game. (Shows when
+4. HOLD THE PS BUTTON to see the button list over the game. (Shows when
    the game is in a window or borderless window; Alt+Enter switches.)
 
 Analog speed: like on PS2, push the left stick further to move faster.
@@ -52,6 +46,14 @@ an anonymous note when you play, saying whether the layout's buttons
 matched the game's own key settings. When 2 or more PCs confirm a game,
 its layout is marked as confirmed for everyone. Nothing about you or your
 PC is sent. Change it any time in Settings. Details: Privacy on the website.
+
+HOW DID IT PLAY? After you've played a game whose layout hasn't been checked
+yet, Tapsquatch asks how it went. One click, no account:
+- "Everything worked": when 2 players say so, the layout is marked as checked.
+- "Some buttons were wrong": change them in the window that opens, press Save,
+  then "Share my fix". When 2 players make the same change, it's fixed for
+  everyone.
+Nothing is sent unless you press one of those buttons, and it's anonymous.
 
 THE PS BUTTON
 - Hold PS while playing: the button list for the game. Old DirectX 8 games
@@ -68,6 +70,12 @@ THE PS BUTTON
 
 PANDORA TOMORROW: when a level has loaded, press Triangle to continue.
 That starts the level and switches the controller to game controls.
+
+NEW IN 0.9.6
+- Tapsquatch asks how a new layout played, and you can share button fixes
+  with everyone in one click.
+- The library can include layouts written by AI for well-known games with no
+  public controls page. They show "Not checked yet" until players confirm them.
 
 NEW IN 0.9.5.1
 - No more wait when a game starts or when you switch back to it: the

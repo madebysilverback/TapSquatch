@@ -2,7 +2,7 @@
 ; Built automatically by GitHub Actions (.github/workflows/build-installer.yml)
 
 #ifndef AppVersion
-  #define AppVersion "0.9.5.8"
+  #define AppVersion "0.9.6"
 #endif
 
 [Setup]
